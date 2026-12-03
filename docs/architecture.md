@@ -2,10 +2,28 @@
 
 [API 명세](spec.md)와 과제 조건을 바탕으로 정한 구조와 설계 결정을 정리한다.
 
-## 1. 요구사항 요약
+## 1. 요구사항
 
-- **member-api**(멤버 조회, 외부 공개)와 **group-api**(그룹 조회, internal)를 물리적으로 분리한다. 둘 다 localhost에서 포트로 구분한다.
-- 서비스 간 직접 참조는 금지한다. 메시지 브로커 없이 HTTP API 호출로만 데이터를 얻는다.
+### 과제 요약
+
+- 멤버 조회 서비스(**member-api**)와 그룹 조회 서비스(**group-api**)를 각각 구현한다.
+- member-api는 멤버 summary 목록 API와 멤버 상세 API를 제공한다.
+  - 멤버 기본 정보는 자기 data store(member-db)에 직접 접근해 조회한다.
+  - 멤버가 속한 그룹 정보는 group-api를 호출해 얻는다.
+- group-api는 그룹 summary 목록 API와 그룹 상세 API를 제공한다. 둘 다 멤버 ID를 인자로 받아 그룹 정보를 반환한다.
+
+### 필수 조건
+
+- **물리적으로 분리된 2개 서비스**로 구현한다.
+  - 사용자는 member-api를 호출해 멤버 정보를 얻는다.
+  - group-api는 사용자에게 직접 노출되지 않는 **internal service**로 운영한다.
+- **서비스 간 직접 참조(Direct Reference)는 불가**하다. 필요한 데이터는 네트워크를 통해 상대 서비스의 API를 호출해 얻는다.
+  - 이 설계에서 직접 참조는 다음 세 가지를 뜻하고, 모두 금지한다: 코드·모듈 공유, 상대 서비스 DB 접근, 프로세스 내부 호출.
+  - 메시지 브로커도 쓰지 않는다.
+
+### 그 밖의 조건
+
+- 두 서비스는 localhost에서 포트로 구분한다.
 - 멤버는 그룹에 0~1개 소속된다. 그룹에는 여러 멤버가 있다.
   - 요금제(Pricing): `Free` / `Advanced` / `Premium`
   - 그룹 내 권한(Permission): `Viewer` / `Editor` / `Admin`
@@ -14,6 +32,32 @@
 - 로그는 JSON 파일로 기록하고 git에서 제외한다. 명세는 Swagger UI로 확인한다.
 - 더미 데이터는 멤버 100명, 그룹 10개다.
 - 테스트는 테스트 전용 DB를 띄워 실행하고 끝나면 종료한다. unit과 e2e를 작성하고, 모든 작업이 끝나면 전체 회귀 테스트를 실행한다.
+- 실행 방법을 README에 자세히 설명한다.
+
+### 요구사항 추적
+
+| 요구사항 | 반영 위치 |
+|---|---|
+| 물리적으로 분리된 2개 서비스 | 서비스마다 독립된 Gradle 빌드, Docker 이미지, 컨테이너, DB를 둔다 (3장, 4장) |
+| group-api는 internal service | 사용자 호출 대상은 member-api뿐이다. localhost:8081은 Swagger 확인용으로만 열어 둔다 (결정 8, 4장) |
+| 직접 참조 금지, 네트워크 API 호출로만 데이터 획득 | 공유 코드 없음, 상대 DB 접근 없음. `GroupQueryPort` → HTTP 호출 (결정 1, 6장) |
+| 멤버 summary 목록·상세 API | `GET /api/members`, `GET /api/member/{memberId}` (5장) |
+| 멤버 기본 정보는 member-db에서 직접 조회 | `MemberReadPort` → `JdbcMemberReadAdapter` (6장, 7장) |
+| 그룹 정보는 group-api 호출로 획득 | 목록은 summary 1회, 상세는 `/api/group` 1회 호출 (6장 요청 흐름) |
+| 그룹 summary·상세 API, 멤버 ID를 인자로 | `GET /api/groups/summary?memberIds=`, `GET /api/group?memberId=` (5장) |
+| 그룹 소속 0~1개, Pricing, Permission | `group_members.member_id` PK, check 제약 (7장) |
+| 하위 path·query string 자유 정의 | 5장 |
+| JDK 25, Kotlin 2.3+, Spring Boot 4.1+, Gradle 9+ 최신 스펙 활용 | 11장 |
+| CQRS, 변경에 쉬운 구조 | 6장, 10장 |
+| 성공·실패 테스트, unit + e2e, 전체 회귀 | 9장 |
+| 테스트 전용 DB(더미 데이터 포함) 기동 후 종료 | 9장 |
+| 로그 JSON 파일, `.gitignore` 등록 | 8장 |
+| Swagger UI로 명세 확인 | 5장 |
+| 컨테이너 실행, 로컬엔 Docker만, compose 없이 docker 스크립트 | 3장, 4장 |
+| 서비스별 Postgres 2개 | 4장, 7장 |
+| 디렉터리 구조 (`docs/`, `*/infra/`) | 3장 |
+| 더미 데이터 멤버 100명, 그룹 10개 | 7장 |
+| 실행 방법 상세 설명 | README (12장 4단계) |
 
 ## 2. 설계 결정
 
@@ -26,7 +70,7 @@
 | 5 | 요청 파라미터 전달 | GET 요청의 Body는 받지 않는다. **query string**(또는 path)으로만 받는다. |
 | 6 | summary의 의미 | `totalMemberCount`는 그룹 전체 인원이다. `members`에는 요청한 멤버 중 그 그룹 소속인 멤버만 담는다. 없는 ID는 무시하고, 중복 ID는 하나로 합친다. |
 | 7 | 상세의 `group.registeredDate` | 멤버가 그룹에 추가된 시각이다 (group-api `/api/group`의 값). 그룹 생성 시각은 노출하지 않는다. |
-| 8 | 서비스 구분 | 포트로 구분한다: member-api `8080`, group-api `8081` |
+| 8 | 서비스 구분과 group-api 노출 | 포트로 구분한다: member-api `8080`, group-api `8081`. group-api는 internal service로서 member-api만 호출하는 대상이다. Swagger 확인을 위해 localhost:8081은 열어 두고, 사용자의 직접 호출을 기술적으로 막지는 않는다. |
 | 9 | CQRS Command 측 | 명세에 쓰기 기능이 없으므로 **Query 측만 구현**한다. Command 측 확장 방법은 [10장](#10-확장-지점)에 적는다. |
 | 10 | 테스트 실행 | 스크립트가 테스트 DB 컨테이너를 띄우고, Gradle도 컨테이너에서 실행한 뒤 종료 시 정리한다. **테스트 DB에도 더미 데이터를 넣고** 그 데이터로 테스트한다. |
 | 11 | 시간 | 모두 **UTC**로 다룬다. DB는 `timestamptz`를 쓰고, 응답은 명세 형식 `yyyy-MM-dd HH:mm`(UTC)을 따른다. 시간대 변환은 클라이언트가 한다. |
@@ -80,13 +124,23 @@ flowchart LR
 | 컨테이너 | 내부 포트 | 호스트 포트 | 비고 |
 |---|---|---|---|
 | member-api | 8080 | 8080 | 외부 공개 API |
-| group-api | 8081 | 8081 | internal. Swagger 확인용으로만 호스트에 노출 |
+| group-api | 8081 | 8081 | internal (사용자 호출 대상 아님). Swagger 확인용으로 호스트에 노출 |
 | member-db | 5432 | 15432 | 디버깅용 노출 (로컬 Postgres와 충돌 방지) |
 | group-db | 5432 | 15433 | 디버깅용 노출 |
 
 - 컨테이너는 모두 `task-net` 네트워크에 붙는다. member-api는 `http://group-api:8081`로 group-api를 호출한다. 이 주소는 환경 변수로 바꿀 수 있다.
 - DB는 볼륨을 쓰지 않는다. 기동할 때마다 같은 더미 데이터로 시작한다.
 - 컨테이너와 JVM의 시간대는 `UTC`로 고정한다.
+
+### 기동 순서와 준비 확인
+
+1. 네트워크를 만들고 member-db와 group-db를 띄운다. 스크립트는 `pg_isready`가 성공할 때까지 기다린다.
+2. group-api를 띄운다. `/actuator/health`가 `UP`이 될 때까지 기다린다.
+3. member-api를 띄우고 같은 방식으로 기다린다.
+4. 정해진 시간 안에 준비되지 않으면 해당 컨테이너의 로그를 출력하고 실패로 끝낸다.
+
+- Actuator는 `health`만 노출한다.
+- member-api의 health에는 group-api 상태를 넣지 않는다. group-api 장애가 member-api 재시작 같은 연쇄 장애로 번지지 않게 하려는 것이다. group-api 장애는 API 응답(503)으로만 드러난다.
 
 ## 5. API
 
@@ -347,9 +401,22 @@ sequenceDiagram
 
 정확한 버전은 구현할 때 최신 릴리스를 확인해 버전 카탈로그에 고정한다.
 
+### 최신 스펙 활용 계획
+
+| 대상 | 활용 |
+|---|---|
+| JDK 25 | 가상 스레드로 요청을 처리한다. group-api 호출 같은 블로킹 I/O가 스레드를 오래 점유하지 않는다. |
+| Spring Framework 7 / Spring Boot 4 | `@ImportHttpServices`로 HTTP Interface 클라이언트를 등록한다. 내장 resilience(`@Retryable`)로 재시도하고, JSpecify 기반 null-safety와 Jackson 3를 쓴다. |
+| Spring Boot structured logging | 별도 인코더 라이브러리 없이 설정만으로 JSON 로그 파일을 남긴다. |
+| RFC 9457 ProblemDetail | 프레임워크 기본 지원으로 오류 응답 형식을 통일한다. |
+| Gradle 9 | 버전 카탈로그와 JDK toolchain을 쓴다. JVM Test Suite로 `e2eTest`·`systemTest` source set을 구성한다. |
+| Kotlin 2.3 | K2 컴파일러를 쓴다. Spring의 JSpecify null 정보를 Kotlin 타입으로 받는다. |
+
+각 기능의 세부 API는 구현할 때 확정한 버전의 공식 문서로 확인한다.
+
 ## 12. 구현 순서
 
-1. **group-api**: Gradle 설정 → 스키마·더미 데이터 → Query 측(포트·핸들러·어댑터) → API·오류 처리 → Swagger·로깅 → unit·e2e → `infra` 스크립트
+1. **group-api**: Gradle 설정 → 스키마·더미 데이터 → Query 측(포트·핸들러·어댑터) → API·오류 처리 → Swagger·로깅·health → unit·e2e → `infra` 스크립트
 2. **member-api**: 같은 순서로 진행하고, group-api 클라이언트(자체 DTO·타임아웃·재시도)를 추가한다
 3. **scripts/**: `up.sh`, `down.sh`, `test-all.sh`와 풀스택 e2e
 4. **README**: 실행 방법을 자세히 적는다 (사전 준비, 구동, Swagger 확인, 테스트, 로그 위치, 정리)
