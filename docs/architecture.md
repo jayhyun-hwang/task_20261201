@@ -88,6 +88,7 @@ task_20261201/
 │  └─ architecture.md           # 이 문서
 ├─ scripts/                     # 두 서비스를 묶어 다루는 스크립트
 │  ├─ up.sh / down.sh           # 전체 스택 구동/정리
+│  ├─ db-up.sh                  # DB 2개만 구동 (앱을 로컬 런타임으로 실행할 때)
 │  └─ test-all.sh               # 전체 회귀 테스트
 ├─ group-api/                   # 독립된 Gradle 빌드 (자체 wrapper·버전 카탈로그)
 │  ├─ docs/openapi.yaml         # API 시그니처 스냅샷 (5장)
@@ -97,6 +98,7 @@ task_20261201/
 │  │  ├─ db/seed/               # 더미 데이터 (Flyway, 로컬·테스트 공통)
 │  │  ├─ lib.sh                 # 스크립트 공통 함수 (서비스마다 각자 갖는다)
 │  │  ├─ run.sh / stop.sh       # 이 서비스의 DB·앱 컨테이너 구동/정리
+│  │  ├─ db.sh                  # 이 서비스의 DB 컨테이너만 구동/정리 (로컬 런타임 실행용)
 │  │  └─ test.sh                # 테스트 DB 기동 → 컨테이너에서 gradle test → 정리
 │  ├─ src/main/kotlin/com/task/group/
 │  ├─ src/test/kotlin/          # unit

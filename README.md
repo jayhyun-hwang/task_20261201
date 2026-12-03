@@ -6,7 +6,7 @@
 - API 명세: [docs/spec.md](docs/spec.md)
 - 설계 문서: [docs/architecture.md](docs/architecture.md) (설계 결정, CQRS 구조, 오류 코드, 테스트 전략)
 
-| 컨테이너 | 역할 | 호스트 주소 |
+| 구성 요소 | 역할 | 호스트 주소 |
 |---|---|---|
 | `member-api` | 멤버 조회 (외부 공개) | http://localhost:8080 |
 | `group-api` | 그룹 조회 (internal, member-api만 호출) | http://localhost:8081 (Swagger 확인용) |
@@ -18,15 +18,28 @@
 
 ## 사전 준비
 
-- **Docker만 있으면 됩니다.** JDK, Gradle, PostgreSQL은 설치하지 않아도 됩니다. 빌드·테스트·실행이 모두 컨테이너 안에서 이루어집니다.
-  - Docker Desktop 또는 BuildKit을 지원하는 Docker Engine (23 이상)
-- `bash`: macOS 기본 bash 3.2에서도 동작합니다.
+실행 방법은 두 가지입니다. **Docker 컨테이너로 실행하는 방법을 권장합니다.** Docker만 있으면 되고, 테스트와 같은 환경(JDK 25 컨테이너)에서 명령 하나로 전체 스택이 뜹니다.
+
+| | [방법 A. Docker 컨테이너 실행 (권장)](#방법-a-docker-컨테이너로-실행-권장) | [방법 B. 로컬 런타임 실행](#방법-b-로컬-런타임으로-실행) |
+|---|---|---|
+| 필요한 것 | Docker | Docker (DB용) + JDK 25 |
+| 앱이 실행되는 곳 | 컨테이너 | 호스트의 JVM (`./gradlew bootRun`) |
+| 명령 | `scripts/up.sh` | `scripts/db-up.sh` 후 서비스마다 `./gradlew bootRun` |
+
+- **Docker**: Docker Desktop 또는 BuildKit을 지원하는 Docker Engine (23 이상). 두 방법 모두 필요합니다.
+  - 방법 A는 JDK, Gradle, PostgreSQL을 설치하지 않아도 됩니다. 빌드·테스트·실행이 모두 컨테이너 안에서 이루어집니다.
+- **JDK 25** (방법 B만): Gradle toolchain이 JDK 25를 찾아 빌드·실행합니다. 자동으로 내려받지는 않으므로 미리 설치해야 합니다.
+  - 예: [SDKMAN](https://sdkman.io)에서 `sdk list java`로 Temurin 25 식별자(`25.x.x-tem`)를 확인해 `sdk install java <식별자>`로 설치합니다. macOS에서 SDKMAN 설치 스크립트는 Bash 4 이상이 필요합니다(`brew install bash`).
+  - Gradle은 wrapper(`gradlew`)가 내려받으므로 따로 설치하지 않아도 됩니다.
+- `bash`: 저장소의 스크립트는 macOS 기본 bash 3.2에서도 동작합니다.
 - 비어 있어야 하는 포트: `8080`, `8081`, `25432`, `25433`. 이미 쓰고 있다면 [문제 해결](#문제-해결)을 참고하세요.
 - 첫 실행 때는 Docker 이미지와 Gradle 의존성을 내려받으므로 인터넷 연결이 필요하고 몇 분 걸립니다. 그다음부터는 캐시를 씁니다.
 
 모든 명령은 저장소 루트에서 실행합니다.
 
 ## 1. 전체 스택 실행
+
+### 방법 A. Docker 컨테이너로 실행 (권장)
 
 ```bash
 scripts/up.sh
@@ -54,6 +67,30 @@ scripts/up.sh
    - Swagger UI : http://localhost:8080/swagger-ui.html
  ...
 ```
+
+### 방법 B. 로컬 런타임으로 실행
+
+DB만 컨테이너로 띄우고, 앱은 호스트의 JDK 25로 직접 실행합니다. 코드를 고치며 바로 다시 띄우거나 IDE에서 디버깅할 때 편합니다.
+
+```bash
+scripts/db-up.sh     # group-db(localhost:25433), member-db(localhost:25432)만 띄움
+```
+
+터미널 2개에서 앱을 띄웁니다. member-api가 group-api를 호출하므로 group-api를 먼저 띄웁니다.
+
+```bash
+# 터미널 1
+cd group-api && ./gradlew bootRun      # http://localhost:8081
+
+# 터미널 2
+cd member-api && ./gradlew bootRun     # http://localhost:8080
+```
+
+- 별도 설정은 필요 없습니다. `application.yml`의 기본 접속 주소(DB `localhost:25432`·`25433`, group-api `http://localhost:8081`)를 그대로 씁니다.
+- 더미 데이터 적재(Flyway), 로그 파일 위치(`<서비스>/logs/*.json`), JVM 시간대(UTC)는 방법 A와 같습니다.
+- 앱은 각 터미널에서 Ctrl+C로 끄고, DB는 `scripts/down.sh`로 지웁니다.
+- `scripts/db-up.sh`를 다시 실행하면 DB를 처음 상태로 다시 만듭니다. 앱도 다시 띄워야 Flyway가 데이터를 넣습니다.
+- 방법 A와 같은 포트를 쓰므로 둘을 함께 띄울 수 없습니다. 방법 A로 띄운 앱 컨테이너가 있으면 `db-up.sh`가 멈추고 `scripts/down.sh`로 먼저 정리하라고 안내합니다.
 
 ## 2. API 호출
 
@@ -228,7 +265,7 @@ tail -f member-api/logs/member-api.json | jq -r '"\(.["@timestamp"]) \(.log.leve
 scripts/down.sh
 ```
 
-컨테이너 4개와 `task-net` 네트워크를 지웁니다. 빌드한 이미지와 Gradle 캐시까지 모두 지우려면 다음을 추가로 실행합니다.
+컨테이너 4개와 `task-net` 네트워크를 지웁니다. 방법 B로 띄운 DB 2개도 같은 명령으로 지웁니다(앱은 Ctrl+C로 끕니다). 빌드한 이미지와 Gradle 캐시까지 모두 지우려면 다음을 추가로 실행합니다.
 
 ```bash
 docker image rm member-api:local group-api:local
@@ -286,9 +323,12 @@ group-api/infra/run.sh     # group-db + group-api
 member-api/infra/run.sh    # member-db + member-api
 member-api/infra/stop.sh
 group-api/infra/stop.sh
+
+group-api/infra/db.sh up   # DB만 (방법 B). 'down' 으로 정리
+member-api/infra/db.sh up
 ```
 
-`run.sh`는 다음 환경 변수로 설정을 바꿀 수 있습니다.
+`run.sh`는 다음 환경 변수로 설정을 바꿀 수 있습니다. `db.sh`도 `DB_HOST_PORT`와 `NETWORK`를 같은 뜻으로 씁니다.
 
 | 변수 | 기본값 | 설명 |
 |---|---|---|
@@ -313,6 +353,14 @@ member-api 앱 설정은 `member-api/src/main/resources/application.yml`에 있�
   APP_HOST_PORT=18081 group-api/infra/run.sh
   APP_HOST_PORT=18080 member-api/infra/run.sh
   ```
+
+- 방법 B(로컬 런타임)에서는 앱이 호스트 포트로 DB에 접속하므로 DB 포트를 닫을 수 없습니다. 포트를 바꿀 때는 앱에도 같은 값을 환경 변수로 넘깁니다. `SERVER_PORT`(앱 포트), `SPRING_DATASOURCE_URL`(DB 주소), `GROUP_API_BASE_URL`(member-api가 호출할 group-api 주소)를 씁니다.
+  ```bash
+  DB_HOST_PORT=35432 member-api/infra/db.sh up
+  cd member-api && SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:35432/member ./gradlew bootRun
+  ```
+
+**방법 B에서 `Cannot find a Java installation ... languageVersion=25`**: JDK 25가 없거나 Gradle이 찾지 못한 경우입니다. [사전 준비](#사전-준비)대로 JDK 25를 설치하거나 `JAVA_HOME`을 JDK 25로 지정합니다.
 
 **앱이 준비되지 않고 시간 초과로 끝남**: 스크립트가 해당 컨테이너의 마지막 로그를 출력합니다. `docker logs member-api`로 전체 로그를 확인할 수 있습니다.
 
@@ -341,10 +389,10 @@ Query 측 코드는 바꾸지 않아도 됩니다. 조회 부하가 커지면 �
 
 ```
 ├─ docs/                # 명세, 설계 문서
-├─ scripts/             # up.sh, down.sh, test-all.sh (두 서비스를 묶어 다룸)
+├─ scripts/             # up.sh, down.sh, db-up.sh, test-all.sh (두 서비스를 묶어 다룸)
 ├─ group-api/           # 독립된 Gradle 빌드
 │  ├─ docs/openapi.yaml # API 시그니처 (e2e 테스트가 코드와 일치 여부를 검증)
-│  ├─ infra/            # Dockerfile, db/migration·seed, run·stop·test 스크립트
+│  ├─ infra/            # Dockerfile, db/migration·seed, run·stop·db·test 스크립트
 │  └─ src/              # main, test(unit), e2eTest
 └─ member-api/          # 독립된 Gradle 빌드
    ├─ docs/openapi.yaml
