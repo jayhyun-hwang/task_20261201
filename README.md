@@ -14,6 +14,7 @@
 | `group-db` | group-api 전용 PostgreSQL 18 | `localhost:25433` (db·user·password: `group`) |
 
 모든 호스트 포트는 `127.0.0.1`에만 열립니다.
+운영 시에는 member-api만 외부에 열고 group-api는 내부망에만 배치한다고 가정합니다. 이 과제에서는 group-api의 Swagger를 확인할 수 있도록 localhost:8081을 열어 둡니다.
 
 ## 사전 준비
 
@@ -110,14 +111,14 @@ curl http://localhost:8080/api/member/tu3fgxd45k
 
 ### 오류 응답
 
-오류는 RFC 9457 `ProblemDetail`(`application/problem+json`) 형식이고, 식별용 `code` 필드가 붙습니다.
+오류는 RFC 9457 `ProblemDetail`(`application/problem+json`) 형식입니다. 원인을 구분하는 `code`와, 로그를 찾을 때 쓰는 `traceId` 필드가 붙습니다.
 
 ```bash
 curl http://localhost:8080/api/member/zzzzzzzzz0
 ```
 
 ```json
-{"detail":"Member not found: zzzzzzzzz0","instance":"/api/member/zzzzzzzzz0","status":404,"title":"Not Found","code":"MEMBER_NOT_FOUND"}
+{"detail":"Member not found: zzzzzzzzz0","instance":"/api/member/zzzzzzzzz0","status":404,"title":"Not Found","code":"MEMBER_NOT_FOUND","traceId":"6f1c2a9d0b7e4c33a1f58e2d9c4b7a10"}
 ```
 
 | 상황 | status | code |
@@ -128,6 +129,25 @@ curl http://localhost:8080/api/member/zzzzzzzzz0
 | group-api 연결 실패·타임아웃·5xx (1회 재시도 후) | 503 | `GROUP_SERVICE_UNAVAILABLE` |
 
 전체 오류 코드는 [설계 문서 5장](docs/architecture.md#오류-응답)에 있습니다.
+
+### trace ID로 요청 추적
+
+모든 응답에는 `X-Trace-Id` 헤더가 붙습니다. member-api가 group-api를 호출할 때도 W3C `traceparent` 헤더로 같은 trace ID를 넘기므로, **한 요청의 두 서비스 로그를 trace ID 하나로 찾을 수 있습니다.**
+
+```bash
+curl -si http://localhost:8080/api/member/tu3fgxd45k | grep -i x-trace-id
+# X-Trace-Id: 6f1c2a9d0b7e4c33a1f58e2d9c4b7a10
+
+grep 6f1c2a9d0b7e4c33a1f58e2d9c4b7a10 member-api/logs/member-api.json group-api/logs/group-api.json
+```
+
+호출하는 쪽이 이미 trace를 갖고 있다면 `traceparent` 헤더를 보내면 됩니다. 그러면 그 trace ID를 이어받습니다.
+
+```bash
+curl -si -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' \
+  http://localhost:8080/api/members?size=1 | grep -i x-trace-id
+# X-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
+```
 
 ### group-api 장애 재현
 
@@ -147,9 +167,28 @@ docker start group-api                                # 몇 초 뒤 다시 200
 
 group-api는 internal service입니다. 사용자의 호출 대상은 아니지만, 명세를 확인할 수 있도록 localhost:8081을 열어 두었습니다.
 
+### API 시그니처 공유 (OpenAPI 파일)
+
+서버를 띄우지 않아도 시그니처를 볼 수 있도록 OpenAPI 문서를 저장소에 커밋해 두었습니다. 다른 서비스나 front-end는 이 파일로 클라이언트를 만들 수 있습니다.
+
+| 서비스 | 파일 |
+|---|---|
+| member-api | [`member-api/docs/openapi.yaml`](member-api/docs/openapi.yaml) |
+| group-api | [`group-api/docs/openapi.yaml`](group-api/docs/openapi.yaml) |
+
+- 각 서비스의 e2e 테스트가 실행 중인 앱의 문서와 이 파일을 비교합니다. API를 바꾸고 파일을 갱신하지 않으면 테스트가 실패하므로, 파일이 코드와 어긋나지 않습니다.
+- 의도한 API 변경이면 다음 명령으로 파일을 갱신하고 함께 커밋합니다. 파일의 diff가 곧 API 변경 내역입니다.
+  ```bash
+  member-api/infra/test.sh e2eTest -PupdateOpenApi
+  group-api/infra/test.sh e2eTest -PupdateOpenApi
+  ```
+
 ## 4. 로그 확인
 
 각 서비스는 Spring Boot structured logging(ECS 형식)으로 JSON 로그 파일을 남깁니다. 한 줄이 JSON 객체 하나입니다.
+
+- 모든 줄에 `traceId`·`spanId`가 들어갑니다.
+- `/api` 요청마다 접근 로그를 한 줄 남깁니다. 메서드, 경로, 상태 코드, 처리 시간이 들어가며, 5xx는 `WARN`, 나머지는 `INFO`입니다. 헬스체크와 Swagger 요청은 남기지 않습니다.
 
 | 서비스 | 파일 |
 |---|---|
@@ -158,9 +197,27 @@ group-api는 internal service입니다. 사용자의 호출 대상은 아니지�
 
 ```bash
 tail -f member-api/logs/member-api.json
-# jq가 있다면 레벨과 메시지만 보기
-tail -f member-api/logs/member-api.json | jq -r '"\(.["@timestamp"]) \(.log.level) \(.message)"'
+# jq가 있다면 레벨·trace ID·메시지만 보기
+tail -f member-api/logs/member-api.json | jq -r '"\(.["@timestamp"]) \(.log.level) \(.traceId) \(.message)"'
 ```
+
+접근 로그 한 줄의 예 (보기 좋게 줄을 나눔):
+
+```json
+{
+  "@timestamp": "2026-12-04T06:40:12.345Z",
+  "log": { "level": "INFO", "logger": "com.task.member.api.AccessLogFilter" },
+  "service": { "name": "member-api" },
+  "message": "GET /api/member/tu3fgxd45k 200 7ms",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "spanId": "00f067aa0ba902b7",
+  "http": { "request": { "method": "GET" }, "response": { "status_code": 200 } },
+  "url": { "path": "/api/member/tu3fgxd45k" },
+  "event": { "duration": 7012345 }
+}
+```
+
+`event.duration`은 ECS 규칙에 따라 나노초 단위입니다.
 
 - `logs/` 디렉터리는 `.gitignore`에 등록되어 있습니다.
 - 컨테이너 표준 출력은 사람이 읽기 쉬운 형식입니다: `docker logs -f member-api`
@@ -188,9 +245,9 @@ scripts/test-all.sh
 
 | 단계 | 내용 | 테스트 수 |
 |---|---|---|
-| 1. group-api unit + e2e | 테스트 전용 `group-db-test`를 띄워 실행 | 27 + 16 |
-| 2. member-api unit + e2e | 테스트 전용 `member-db-test`를 띄우고, group-api는 WireMock으로 대체 | 48 + 20 |
-| 3. 풀스택 e2e | DB 2개, group-api, member-api를 격리된 네트워크(`task-e2e-net`)에 띄우고 실제 HTTP로 검증 | 5 |
+| 1. group-api unit + e2e | 테스트 전용 `group-db-test`를 띄워 실행 | 27 + 21 |
+| 2. member-api unit + e2e | 테스트 전용 `member-db-test`를 띄우고, group-api는 WireMock으로 대체 | 49 + 27 |
+| 3. 풀스택 e2e | DB 2개, group-api, member-api를 격리된 네트워크(`task-e2e-net`)에 띄우고 실제 HTTP로 검증. 두 서비스 로그가 같은 trace ID로 이어지는지도 확인 | 6 |
 
 - 테스트 DB에도 실행용과 같은 더미 데이터가 들어가고, 테스트는 그 데이터로 검증합니다.
 - 테스트용 컨테이너와 네트워크는 성공·실패와 관계없이 끝나면 지웁니다.
@@ -261,15 +318,36 @@ member-api 앱 설정은 `member-api/src/main/resources/application.yml`에 있�
 
 **Linux에서 `build/` 디렉터리를 지울 수 없음**: 테스트 컨테이너는 root로 실행되므로, Linux 호스트에서는 `build/`가 root 소유로 만들어질 수 있습니다. `sudo rm -rf group-api/build member-api/build`로 지웁니다. macOS의 Docker Desktop에서는 해당하지 않습니다.
 
+## CQRS 적용 범위
+
+명세의 API 4개는 모두 조회이고 쓰기 기능이 없습니다. 그래서 **Query 측만 구현**하고, 쓰지 않을 Command 측 코드는 미리 만들지 않았습니다.
+
+지금 분리되어 있는 것:
+
+- **유스케이스마다 Query 객체와 QueryHandler를 둡니다.** 예: `GetMembersQuery` → `GetMembersHandler`. Controller는 요청을 Query로 바꿔 Handler에 넘기기만 합니다. 입력 검증은 Query 생성 시점에 합니다.
+- **읽기 전용 포트를 둡니다.** `MemberReadPort`, `GroupReadPort`, `GroupQueryPort`. application 계층은 이 인터페이스만 알고, DB·HTTP 구현은 infrastructure에 있습니다.
+- **조회 모델은 응답에 맞춘 View입니다.** JPA 엔티티나 도메인 애그리거트를 거치지 않고, 화면(응답)에 필요한 컬럼만 SQL 프로젝션으로 읽어 View를 바로 만듭니다.
+- 계층 의존 방향은 ArchUnit 테스트로 강제합니다.
+
+쓰기 기능이 생기면:
+
+1. `application/command/`에 Command와 CommandHandler를 둡니다.
+2. `domain`에 애그리거트와 불변식을 둡니다.
+3. 쓰기 포트(`MemberWritePort` 등)와 그 구현을 추가합니다.
+
+Query 측 코드는 바꾸지 않아도 됩니다. 조회 부하가 커지면 읽기 포트 구현만 읽기 복제본이나 별도 조회 저장소로 바꿀 수 있습니다. 자세한 내용은 [설계 문서 6장·10장](docs/architecture.md#6-서비스-내부-구조-cqrs--포트어댑터)에 있습니다.
+
 ## 디렉터리 구조
 
 ```
 ├─ docs/                # 명세, 설계 문서
 ├─ scripts/             # up.sh, down.sh, test-all.sh (두 서비스를 묶어 다룸)
 ├─ group-api/           # 독립된 Gradle 빌드
+│  ├─ docs/openapi.yaml # API 시그니처 (e2e 테스트가 코드와 일치 여부를 검증)
 │  ├─ infra/            # Dockerfile, db/migration·seed, run·stop·test 스크립트
 │  └─ src/              # main, test(unit), e2eTest
 └─ member-api/          # 독립된 Gradle 빌드
+   ├─ docs/openapi.yaml
    ├─ infra/
    └─ src/              # main, test(unit), e2eTest, systemTest(풀스택 e2e)
 ```

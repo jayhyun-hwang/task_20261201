@@ -51,7 +51,8 @@
 | CQRS, 변경에 쉬운 구조 | 6장, 10장 |
 | 성공·실패 테스트, unit + e2e, 전체 회귀 | 9장 |
 | 테스트 전용 DB(더미 데이터 포함) 기동 후 종료 | 9장 |
-| 로그 JSON 파일, `.gitignore` 등록 | 8장 |
+| 로그 JSON 파일, `.gitignore` 등록 | 8장 (접근 로그·trace ID 포함) |
+| 시그니처 공유 (명세: "구현된 시그니처를 제공", "시그니처를 공유") | 5장 API 시그니처 공유 (OpenAPI 스냅샷) |
 | Swagger UI로 명세 확인 | 5장 |
 | 컨테이너 실행, 로컬엔 Docker만, compose 없이 docker 스크립트 | 3장, 4장 |
 | 서비스별 Postgres 2개 | 4장, 7장 |
@@ -70,7 +71,7 @@
 | 5 | 요청 파라미터 전달 | GET 요청의 Body는 받지 않는다. **query string**(또는 path)으로만 받는다. |
 | 6 | summary의 의미 | `totalMemberCount`는 그룹 전체 인원이다. `members`에는 요청한 멤버 중 그 그룹 소속인 멤버만 담는다. 없는 ID는 무시하고, 중복 ID는 하나로 합친다. |
 | 7 | 상세의 `group.registeredDate` | 멤버가 그룹에 추가된 시각이다 (group-api `/api/group`의 값). 그룹 생성 시각은 노출하지 않는다. |
-| 8 | 서비스 구분과 group-api 노출 | 포트로 구분한다: member-api `8080`, group-api `8081`. group-api는 internal service로서 member-api만 호출하는 대상이다. Swagger 확인을 위해 localhost:8081은 열어 두고, 사용자의 직접 호출을 기술적으로 막지는 않는다. |
+| 8 | 서비스 구분과 group-api 노출 | 포트로 구분한다: member-api `8080`, group-api `8081`. group-api는 internal service로서 member-api만 호출하는 대상이다. **운영 시 group-api는 내부망에만 배치하고 member-api만 외부에 연다고 가정한다.** 이 과제에서는 Swagger 확인을 위해 localhost:8081을 열어 두고, 사용자의 직접 호출을 기술적으로 막지는 않는다. |
 | 9 | CQRS Command 측 | 명세에 쓰기 기능이 없으므로 **Query 측만 구현**한다. Command 측 확장 방법은 [10장](#10-확장-지점)에 적는다. |
 | 10 | 테스트 실행 | 스크립트가 테스트 DB 컨테이너를 띄우고, Gradle도 컨테이너에서 실행한 뒤 종료 시 정리한다. **테스트 DB에도 더미 데이터를 넣고** 그 데이터로 테스트한다. |
 | 11 | 시간 | 모두 **UTC**로 다룬다. DB는 `timestamptz`를 쓰고, 응답은 명세 형식 `yyyy-MM-dd HH:mm`(UTC)을 따른다. 시간대 변환은 클라이언트가 한다. |
@@ -89,6 +90,7 @@ task_20261201/
 │  ├─ up.sh / down.sh           # 전체 스택 구동/정리
 │  └─ test-all.sh               # 전체 회귀 테스트
 ├─ group-api/                   # 독립된 Gradle 빌드 (자체 wrapper·버전 카탈로그)
+│  ├─ docs/openapi.yaml         # API 시그니처 스냅샷 (5장)
 │  ├─ infra/
 │  │  ├─ Dockerfile             # 멀티스테이지: temurin 25 JDK로 Gradle 빌드 → temurin 25 JRE 실행
 │  │  ├─ db/migration/          # 스키마 (Flyway)
@@ -101,6 +103,7 @@ task_20261201/
 │  ├─ src/e2eTest/kotlin/       # e2e (실제 DB 연동)
 │  └─ logs/                     # JSON 로그 (git 제외)
 └─ member-api/
+   ├─ docs/openapi.yaml
    ├─ infra/                    # group-api와 같은 구성
    ├─ src/main/kotlin/com/task/member/
    ├─ src/test/kotlin/          # unit
@@ -186,18 +189,21 @@ flowchart LR
 
 ### 오류 응답
 
-모든 오류는 RFC 9457 `ProblemDetail` 형식이며 식별용 `code` 필드를 추가한다.
+모든 오류는 RFC 9457 `ProblemDetail` 형식이다. 식별용 `code` 필드와, 로그를 찾기 위한 `traceId` 필드를 추가한다.
 
 ```json
 {
   "type": "about:blank",
   "title": "Not Found",
   "status": 404,
-  "detail": "Member not found: tu3fgxd45k",
-  "instance": "/api/member/tu3fgxd45k",
-  "code": "MEMBER_NOT_FOUND"
+  "detail": "Member not found: zzzzzzzzz0",
+  "instance": "/api/member/zzzzzzzzz0",
+  "code": "MEMBER_NOT_FOUND",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
 }
 ```
+
+- 모든 응답(성공 포함)에 `X-Trace-Id` 헤더로 같은 trace ID를 내려준다 ([8장](#8-로깅과-추적)).
 
 | 서비스 | 상황 | status | code |
 |---|---|---|---|
@@ -205,7 +211,7 @@ flowchart LR
 | member | memberId 형식 오류 | 400 | `INVALID_MEMBER_ID` |
 | member | 멤버 없음 | 404 | `MEMBER_NOT_FOUND` |
 | member | group-api 연결 실패·타임아웃·5xx (재시도 1회 후) | 503 | `GROUP_SERVICE_UNAVAILABLE` |
-| member | group-api 계약 위반 (예상하지 못한 4xx, `code` 없는 404, 시각 형식 불일치) | 500 | `INTERNAL_ERROR` |
+| member | group-api 계약 위반 (예상하지 못한 4xx, `code` 없는 404, 형식이 틀린 멤버 ID·시각) | 500 | `INTERNAL_ERROR` |
 | group | summary: `memberIds` 누락·빈 값·중복 제거 후 100개 초과 | 400 | `INVALID_REQUEST` |
 | group | summary: ID 중 하나라도 형식 오류 | 400 | `INVALID_MEMBER_ID` |
 | group | 상세: `memberId` 누락 | 400 | `INVALID_REQUEST` |
@@ -219,6 +225,16 @@ flowchart LR
 
 - member-api: http://localhost:8080/swagger-ui.html
 - group-api: http://localhost:8081/swagger-ui.html
+
+### API 시그니처 공유 (OpenAPI 스냅샷)
+
+명세는 "구현된 시그니처를 다른 서비스나 front-end에 제공"하고 "시그니처를 공유"하도록 요구한다. 결정 1에 따라 호출 코드(클라이언트 모듈)는 공유하지 않고, **OpenAPI 문서를 저장소에 커밋해 공유**한다.
+
+- 파일: [`member-api/docs/openapi.yaml`](../member-api/docs/openapi.yaml), [`group-api/docs/openapi.yaml`](../group-api/docs/openapi.yaml)
+- 각 서비스의 e2e 테스트가 실행 중인 앱의 `/v3/api-docs.yaml`과 이 파일을 비교한다. API를 바꾸고 파일을 갱신하지 않으면 테스트가 실패하므로 문서가 코드와 어긋나지 않는다.
+- 의도한 변경이면 `{service}/infra/test.sh e2eTest -PupdateOpenApi`로 갱신한다. 파일의 diff가 곧 API 변경 내역이 된다.
+- 출력을 고정하려고 키를 정렬하고(`springdoc.writer-with-order-by-keys`), server URL을 상대 경로 `/`로 둔다.
+- 서비스 디렉터리 안에 두는 이유: 테스트 컨테이너는 서비스 디렉터리만 마운트하므로, 서비스마다 스스로 생성·검증할 수 있어야 한다.
 
 ## 6. 서비스 내부 구조 (CQRS + 포트/어댑터)
 
@@ -237,7 +253,7 @@ com.task.member                     com.task.group
 
 | 계층 | 역할 | 예시 |
 |---|---|---|
-| `api` | 들어오는 쪽 어댑터. 요청 검증, Query 생성, 응답 DTO 변환, 예외 → ProblemDetail | `MemberQueryController` |
+| `api` | 들어오는 쪽 어댑터. 요청 검증, Query 생성, 응답 DTO 변환, 예외 → ProblemDetail, 접근 로그·`X-Trace-Id` | `MemberQueryController`, `ApiExceptionHandler`, `AccessLogFilter` |
 | `application/query` | Query 객체, `QueryHandler`, 조회 전용 모델(View) | `GetMembersQuery`, `GetMembersHandler`, `MemberSummaryView` |
 | `application/port` | 나가는 쪽 의존을 추상화한 인터페이스 | `MemberReadPort`, `GroupQueryPort` |
 | `domain` | 값 객체와 규칙. 프레임워크에 의존하지 않는다 | `MemberId`, `Permission`·`Pricing`(group-api) |
@@ -297,7 +313,7 @@ sequenceDiagram
 - 재시도: 연결 실패·타임아웃·5xx일 때만 100ms 뒤 1회 (GET은 멱등). 4xx는 재시도하지 않는다.
 - `GroupQueryAdapter`가 실패를 두 가지 예외로 나눈다.
   - `GroupServiceUnavailableException`: 연결 실패·타임아웃·5xx. 재시도 대상이고, 재시도 후에도 실패하면 503이다.
-  - `GroupServiceContractException`: 예상하지 못한 4xx, `code` 없는 404, 응답 형식 불일치. 재시도해도 결과가 같으므로 바로 500이다.
+  - `GroupServiceContractException`: 예상하지 못한 4xx, `code` 없는 404, 응답 형식 불일치(형식이 틀린 멤버 ID·시각 등). 재시도해도 결과가 같으므로 바로 500이다. group-api가 준 값의 형식 오류를 사용자 요청 오류(400)로 내보내지 않는다.
 - 상세 조회의 404는 `code`가 `MEMBER_GROUP_NOT_FOUND`일 때만 "미소속"으로 본다. 경로 오류 같은 다른 404를 미소속으로 잘못 처리하지 않으려는 것이다.
 
 ## 7. 데이터 모델과 더미 데이터
@@ -351,7 +367,7 @@ sequenceDiagram
 - 두 DB의 seed는 같은 멤버 ID 목록을 쓴다. 이는 데이터 값을 맞춘 것이고 코드 참조가 아니다.
 - seed는 로컬 실행과 테스트 DB에 똑같이 적용한다 (결정 10).
 
-## 8. 로깅
+## 8. 로깅과 추적
 
 - Spring Boot structured logging(ECS 형식)으로 **JSON 파일**을 기록한다: `{service}/logs/{service}.json`
 - 컨테이너의 `/app/logs`를 호스트 `{service}/logs/`에 마운트한다. `logs/`는 `.gitignore`로 제외한다.
@@ -360,22 +376,50 @@ sequenceDiagram
 - 로그 위치는 `LOG_DIR` 환경 변수로 바꾼다. 테스트는 `build/logs/`에, 풀스택 e2e는 `build/system-test-logs/`에 기록해 개발용 로그와 섞이지 않는다.
 - member-api는 group-api 호출 실패를 호출 경로·원인과 함께 남긴다. 연결 실패·5xx는 `WARN`, 계약 위반은 `ERROR` 레벨이다.
 
+### 분산 추적 (trace ID)
+
+- Micrometer Tracing(OpenTelemetry 브리지)으로 요청마다 trace ID를 만든다. 수집기가 없으므로 exporter는 두지 않는다. `spring-boot-starter-opentelemetry`는 OTLP exporter와 메트릭 푸시까지 포함해, 수집기 없이 연결 실패 경고만 남기므로 쓰지 않는다.
+- 전파는 W3C `traceparent` 헤더로 한다.
+  - 클라이언트가 `traceparent`를 보내면 그 trace를 이어받는다.
+  - member-api가 group-api를 호출할 때(재시도 포함) 같은 trace ID를 넘긴다. 그래서 한 사용자 요청의 두 서비스 로그가 같은 trace ID를 갖는다.
+- trace ID·span ID는 MDC를 거쳐 **모든 JSON 로그 줄**에 `traceId`·`spanId` 필드로 들어간다.
+- 모든 응답에 `X-Trace-Id` 헤더를, 오류 응답에는 `traceId` 필드를 넣는다. 사용자가 오류를 알릴 때 이 값으로 두 서비스의 로그를 바로 찾는다.
+- 샘플링은 100%다. exporter가 없어 비용이 작고, 모든 요청의 로그를 이어 볼 수 있어야 하기 때문이다.
+
+### 접근 로그
+
+`AccessLogFilter`가 `/api/**` 요청이 끝날 때 한 줄을 남긴다. 5xx는 `WARN`, 나머지는 `INFO`다. 헬스체크(10초마다 호출)와 Swagger 요청은 남기지 않는다. 필드 이름은 ECS를 따른다 (`event.duration`은 나노초).
+
+```json
+{
+  "@timestamp": "2026-12-04T06:40:12.345Z",
+  "log": { "level": "INFO", "logger": "com.task.member.api.AccessLogFilter" },
+  "service": { "name": "member-api" },
+  "message": "GET /api/member/tu3fgxd45k 200 7ms",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "spanId": "00f067aa0ba902b7",
+  "http": { "request": { "method": "GET" }, "response": { "status_code": 200 } },
+  "url": { "path": "/api/member/tu3fgxd45k" },
+  "event": { "duration": 7012345 }
+}
+```
+
 ## 9. 테스트 전략
 
 | 종류 | 위치 | 대상 | 외부 의존 | 개수 (group / member) |
 |---|---|---|---|---|
-| unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), group-api 응답·오류 변환, 계층 의존 규칙 | 없음 | 27 / 48 |
-| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 | 16 / 20 |
-| 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동 | 4개 컨테이너 모두 | – / 5 |
+| unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), group-api 응답·오류 변환, 계층 의존 규칙 | 없음 | 27 / 49 |
+| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스, trace 전파·접근 로그, OpenAPI 스냅샷) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 | 21 / 27 |
+| 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동, 두 서비스 로그가 같은 trace ID로 이어지는지 | 4개 컨테이너 모두 | – / 6 |
 
-전체 회귀(`scripts/test-all.sh`)는 116개다.
+전체 회귀(`scripts/test-all.sh`)는 130개다.
 
 **실패 케이스 예시**
 - 형식 오류(400)
 - 없는 멤버(404)
 - 미소속 멤버(`group: null`)
 - group-api 5xx·연결 끊김(재시도 1회 → 503, 호출 2번), 읽기 타임아웃(503)
-- group-api 계약 위반(재시도 없이 500, 호출 1번)
+- group-api 계약 위반: 예상하지 못한 4xx, 형식이 틀린 멤버 ID 등 (재시도 없이 500, 호출 1번)
 - 페이징 범위 밖(빈 목록, group-api 호출 없음)
 - 없는 경로(404), 허용하지 않는 메서드(405)
 
@@ -414,6 +458,7 @@ sequenceDiagram
 | 서비스 간 호출 | HTTP Interface(`@HttpExchange`) + `RestClient`, Spring Framework 7 내장 `@Retryable` |
 | API 문서 | springdoc-openapi 3.2.1 (Swagger UI) |
 | 로깅 | Spring Boot structured logging (ECS JSON) |
+| 추적 | Micrometer Tracing + OpenTelemetry 브리지 (W3C `traceparent`, exporter 없음) |
 | 테스트 | JUnit 6 (Jupiter), MockK 1.14.13, WireMock 3.13.2, ArchUnit 1.5.1, `RestTestClient` |
 | 빌드 | Gradle 9.9.3 (Kotlin DSL, 버전 카탈로그, JVM Test Suite), 서비스별 독립 빌드 |
 | 컨테이너 | `eclipse-temurin:25-jdk` 빌드·테스트 이미지, `eclipse-temurin:25-jre` 실행 이미지, `postgres:18` |
@@ -440,4 +485,4 @@ sequenceDiagram
 4. **README**: 실행 방법을 자세히 적는다 (사전 준비, 구동, Swagger 확인, 테스트, 로그 위치, 정리)
 5. 전체 회귀 테스트를 실행한다
 
-모든 단계를 완료했고, 전체 회귀 테스트 116개가 통과했다 (2026-12-04).
+모든 단계를 완료했고, 전체 회귀 테스트 130개가 통과했다 (2026-12-04).
