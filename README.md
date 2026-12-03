@@ -145,7 +145,7 @@ grep 6f1c2a9d0b7e4c33a1f58e2d9c4b7a10 member-api/logs/member-api.json group-api/
 
 ```bash
 curl -si -H 'traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01' \
-  http://localhost:8080/api/members?size=1 | grep -i x-trace-id
+  'http://localhost:8080/api/members?size=1' | grep -i x-trace-id
 # X-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 ```
 
@@ -245,8 +245,8 @@ scripts/test-all.sh
 
 | 단계 | 내용 | 테스트 수 |
 |---|---|---|
-| 1. group-api unit + e2e | 테스트 전용 `group-db-test`를 띄워 실행 | 27 + 21 |
-| 2. member-api unit + e2e | 테스트 전용 `member-db-test`를 띄우고, group-api는 WireMock으로 대체 | 49 + 27 |
+| 1. group-api unit + e2e | 테스트 전용 `group-db-test`를 띄워 실행 | 27 + 22 |
+| 2. member-api unit + e2e | 테스트 전용 `member-db-test`를 띄우고, group-api는 WireMock으로 대체 | 49 + 28 |
 | 3. 풀스택 e2e | DB 2개, group-api, member-api를 격리된 네트워크(`task-e2e-net`)에 띄우고 실제 HTTP로 검증. 두 서비스 로그가 같은 trace ID로 이어지는지도 확인 | 6 |
 
 - 테스트 DB에도 실행용과 같은 더미 데이터가 들어가고, 테스트는 그 데이터로 검증합니다.

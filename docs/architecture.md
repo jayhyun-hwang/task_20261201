@@ -409,10 +409,10 @@ sequenceDiagram
 | 종류 | 위치 | 대상 | 외부 의존 | 개수 (group / member) |
 |---|---|---|---|---|
 | unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), group-api 응답·오류 변환, 계층 의존 규칙 | 없음 | 27 / 49 |
-| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스, trace 전파·접근 로그, OpenAPI 스냅샷) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 | 21 / 27 |
+| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스, trace 전파·접근 로그, OpenAPI 스냅샷) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 | 22 / 28 |
 | 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동, 두 서비스 로그가 같은 trace ID로 이어지는지 | 4개 컨테이너 모두 | – / 6 |
 
-전체 회귀(`scripts/test-all.sh`)는 130개다.
+전체 회귀(`scripts/test-all.sh`)는 132개다.
 
 **실패 케이스 예시**
 - 형식 오류(400)
@@ -485,4 +485,4 @@ sequenceDiagram
 4. **README**: 실행 방법을 자세히 적는다 (사전 준비, 구동, Swagger 확인, 테스트, 로그 위치, 정리)
 5. 전체 회귀 테스트를 실행한다
 
-모든 단계를 완료했고, 전체 회귀 테스트 130개가 통과했다 (2026-12-04).
+모든 단계를 완료했고, 전체 회귀 테스트 132개가 통과했다 (2026-12-04).
