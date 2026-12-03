@@ -90,9 +90,10 @@ task_20261201/
 │  └─ test-all.sh               # 전체 회귀 테스트
 ├─ group-api/                   # 독립된 Gradle 빌드 (자체 wrapper·버전 카탈로그)
 │  ├─ infra/
-│  │  ├─ Dockerfile             # 멀티스테이지: gradle(JDK 25) 빌드 → temurin 25 JRE 실행
+│  │  ├─ Dockerfile             # 멀티스테이지: temurin 25 JDK로 Gradle 빌드 → temurin 25 JRE 실행
 │  │  ├─ db/migration/          # 스키마 (Flyway)
 │  │  ├─ db/seed/               # 더미 데이터 (Flyway, 로컬·테스트 공통)
+│  │  ├─ lib.sh                 # 스크립트 공통 함수 (서비스마다 각자 갖는다)
 │  │  ├─ run.sh / stop.sh       # 이 서비스의 DB·앱 컨테이너 구동/정리
 │  │  └─ test.sh                # 테스트 DB 기동 → 컨테이너에서 gradle test → 정리
 │  ├─ src/main/kotlin/com/task/group/
@@ -109,6 +110,7 @@ task_20261201/
 ```
 
 - 두 서비스는 서로를 참조하지 않는다. 각자 독립된 Gradle 빌드이고 Docker 이미지도 따로 만든다.
+- `infra/lib.sh`도 공유하지 않고 서비스마다 하나씩 둔다. 한 서비스 디렉터리만 떼어 내도 스스로 빌드·실행·테스트할 수 있게 하려는 것이다.
 - `infra/db`는 Gradle 리소스 디렉터리로 등록해 Flyway가 classpath에서 읽는다. SQL 파일은 `infra/`에만 둔다.
 
 ## 4. 런타임 구성
@@ -125,10 +127,11 @@ flowchart LR
 |---|---|---|---|
 | member-api | 8080 | 8080 | 외부 공개 API |
 | group-api | 8081 | 8081 | internal (사용자 호출 대상 아님). Swagger 확인용으로 호스트에 노출 |
-| member-db | 5432 | 15432 | 디버깅용 노출 (로컬 Postgres와 충돌 방지) |
-| group-db | 5432 | 15433 | 디버깅용 노출 |
+| member-db | 5432 | 25432 | 디버깅용 노출 (흔히 쓰는 5432·15432와 충돌하지 않게 고름) |
+| group-db | 5432 | 25433 | 디버깅용 노출 |
 
-- 컨테이너는 모두 `task-net` 네트워크에 붙는다. member-api는 `http://group-api:8081`로 group-api를 호출한다. 이 주소는 환경 변수로 바꿀 수 있다.
+- 호스트 포트는 모두 `127.0.0.1`에만 바인딩한다. `APP_HOST_PORT`·`DB_HOST_PORT` 환경 변수로 바꾸거나, 빈 값을 주면 노출하지 않는다.
+- 컨테이너는 모두 `task-net` 네트워크에 붙는다. member-api는 `http://group-api:8081`로 group-api를 호출한다. 이 주소는 `GROUP_API_BASE_URL`로 바꿀 수 있다.
 - DB는 볼륨을 쓰지 않는다. 기동할 때마다 같은 더미 데이터로 시작한다.
 - 컨테이너와 JVM의 시간대는 `UTC`로 고정한다.
 
@@ -202,10 +205,15 @@ flowchart LR
 | member | memberId 형식 오류 | 400 | `INVALID_MEMBER_ID` |
 | member | 멤버 없음 | 404 | `MEMBER_NOT_FOUND` |
 | member | group-api 연결 실패·타임아웃·5xx (재시도 1회 후) | 503 | `GROUP_SERVICE_UNAVAILABLE` |
-| member | group-api가 예상하지 못한 4xx 반환 (계약 위반) | 500 | `INTERNAL_ERROR` |
-| group | memberIds 누락·빈 값·100개 초과·형식 오류 | 400 | `INVALID_REQUEST` |
-| group | memberId 누락·형식 오류 | 400 | `INVALID_MEMBER_ID` |
-| group | 소속 그룹 없음 | 404 | `MEMBER_GROUP_NOT_FOUND` |
+| member | group-api 계약 위반 (예상하지 못한 4xx, `code` 없는 404, 시각 형식 불일치) | 500 | `INTERNAL_ERROR` |
+| group | summary: `memberIds` 누락·빈 값·중복 제거 후 100개 초과 | 400 | `INVALID_REQUEST` |
+| group | summary: ID 중 하나라도 형식 오류 | 400 | `INVALID_MEMBER_ID` |
+| group | 상세: `memberId` 누락 | 400 | `INVALID_REQUEST` |
+| group | 상세: `memberId` 형식 오류 | 400 | `INVALID_MEMBER_ID` |
+| group | 상세: 소속 그룹 없음 (없는 멤버 ID 포함) | 404 | `MEMBER_GROUP_NOT_FOUND` |
+| 공통 | 없는 경로 | 404 | `NOT_FOUND` |
+| 공통 | 허용하지 않는 HTTP 메서드 | 405 | `METHOD_NOT_ALLOWED` |
+| 공통 | 그 밖의 예상하지 못한 오류 | 500 | `INTERNAL_ERROR` |
 
 ### Swagger UI
 
@@ -232,12 +240,12 @@ com.task.member                     com.task.group
 | `api` | 들어오는 쪽 어댑터. 요청 검증, Query 생성, 응답 DTO 변환, 예외 → ProblemDetail | `MemberQueryController` |
 | `application/query` | Query 객체, `QueryHandler`, 조회 전용 모델(View) | `GetMembersQuery`, `GetMembersHandler`, `MemberSummaryView` |
 | `application/port` | 나가는 쪽 의존을 추상화한 인터페이스 | `MemberReadPort`, `GroupQueryPort` |
-| `domain` | 값 객체와 규칙 | `MemberId`, `Permission`, `Pricing`, `PageQuery` |
+| `domain` | 값 객체와 규칙. 프레임워크에 의존하지 않는다 | `MemberId`, `Permission`·`Pricing`(group-api) |
 | `infrastructure/persistence` | JdbcClient로 조회 모델 전용 SQL을 실행하는 포트 구현 | `JdbcMemberReadAdapter` |
-| `infrastructure/groupclient` | group-api HTTP 클라이언트(`@HttpExchange`)와 **자체 DTO**, 응답을 View로 변환하는 포트 구현 | `GroupApiClient`, `GroupQueryAdapter` |
-| `infrastructure/config` | HTTP 클라이언트(타임아웃·재시도), Jackson(UTC), OpenAPI 설정 | |
+| `infrastructure/groupclient` | group-api HTTP 클라이언트(`@HttpExchange`)와 **자체 DTO**, 클라이언트 등록·재시도 활성화 설정, 응답을 포트 모델로 바꾸고 실패를 원인별 예외로 옮기는 포트 구현 | `GroupApiClient`, `GroupApiClientConfig`, `GroupQueryAdapter` |
+| `infrastructure/config` | OpenAPI 설정 | `OpenApiConfig` |
 
-- **의존 방향:** `api → application → domain`. `infrastructure`는 `application/port`를 구현한다. `application`은 `api`나 `infrastructure`를 모른다.
+- **의존 방향:** `api → application → domain`. `infrastructure`는 `application/port`를 구현한다. `application`은 `api`나 `infrastructure`를 모른다. 이 규칙은 ArchUnit 테스트(`ArchitectureTest`)로 검증한다.
 - `QueryHandler` 같은 공통 추상화도 서비스마다 각자 정의한다 (결정 1).
 - 조회 측은 JPA 엔티티 대신 화면(응답)에 맞춘 SQL 프로젝션으로 View를 바로 만든다.
 
@@ -285,8 +293,12 @@ sequenceDiagram
 
 ### group-api 호출 정책
 
-- 연결 타임아웃 1초, 읽기 타임아웃 2초
-- 재시도: 연결 실패·타임아웃·5xx일 때만 1회 (GET은 멱등). 4xx는 재시도하지 않는다.
+- 연결 타임아웃 1초, 읽기 타임아웃 2초 (`GROUP_API_CONNECT_TIMEOUT`·`GROUP_API_READ_TIMEOUT`으로 변경 가능)
+- 재시도: 연결 실패·타임아웃·5xx일 때만 100ms 뒤 1회 (GET은 멱등). 4xx는 재시도하지 않는다.
+- `GroupQueryAdapter`가 실패를 두 가지 예외로 나눈다.
+  - `GroupServiceUnavailableException`: 연결 실패·타임아웃·5xx. 재시도 대상이고, 재시도 후에도 실패하면 503이다.
+  - `GroupServiceContractException`: 예상하지 못한 4xx, `code` 없는 404, 응답 형식 불일치. 재시도해도 결과가 같으므로 바로 500이다.
+- 상세 조회의 404는 `code`가 `MEMBER_GROUP_NOT_FOUND`일 때만 "미소속"으로 본다. 경로 오류 같은 다른 404를 미소속으로 잘못 처리하지 않으려는 것이다.
 
 ## 7. 데이터 모델과 더미 데이터
 
@@ -345,34 +357,41 @@ sequenceDiagram
 - 컨테이너의 `/app/logs`를 호스트 `{service}/logs/`에 마운트한다. `logs/`는 `.gitignore`로 제외한다.
 - 콘솔에는 사람이 읽기 쉬운 형식으로 출력한다.
 - 파일은 크기와 날짜 기준으로 순환한다 (Boot 기본 정책).
+- 로그 위치는 `LOG_DIR` 환경 변수로 바꾼다. 테스트는 `build/logs/`에, 풀스택 e2e는 `build/system-test-logs/`에 기록해 개발용 로그와 섞이지 않는다.
+- member-api는 group-api 호출 실패를 호출 경로·원인과 함께 남긴다. 연결 실패·5xx는 `WARN`, 계약 위반은 `ERROR` 레벨이다.
 
 ## 9. 테스트 전략
 
-| 종류 | 위치 | 대상 | 외부 의존 |
-|---|---|---|---|
-| unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), 계층 의존 규칙 | 없음 |
-| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 |
-| 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동 | 4개 컨테이너 모두 |
+| 종류 | 위치 | 대상 | 외부 의존 | 개수 (group / member) |
+|---|---|---|---|---|
+| unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), group-api 응답·오류 변환, 계층 의존 규칙 | 없음 | 27 / 48 |
+| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 | 16 / 20 |
+| 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동 | 4개 컨테이너 모두 | – / 5 |
+
+전체 회귀(`scripts/test-all.sh`)는 116개다.
 
 **실패 케이스 예시**
 - 형식 오류(400)
 - 없는 멤버(404)
 - 미소속 멤버(`group: null`)
-- group-api 5xx·타임아웃(503)
-- 페이징 범위 밖(빈 목록)
+- group-api 5xx·연결 끊김(재시도 1회 → 503, 호출 2번), 읽기 타임아웃(503)
+- group-api 계약 위반(재시도 없이 500, 호출 1번)
+- 페이징 범위 밖(빈 목록, group-api 호출 없음)
+- 없는 경로(404), 허용하지 않는 메서드(405)
 
 **실행 흐름**
 - `{service}/infra/test.sh`
-  1. 테스트 전용 네트워크와 Postgres 컨테이너를 띄운다.
-  2. Gradle 컨테이너에서 `test`와 `e2eTest`를 실행한다. 앱이 기동하면서 Flyway가 스키마와 더미 데이터를 넣는다.
+  1. 테스트 전용 네트워크와 Postgres 컨테이너를 띄운다. DB 포트는 호스트에 열지 않는다.
+  2. JDK 25 컨테이너에서 Gradle wrapper로 `test`와 `e2eTest`를 실행한다. 앱이 기동하면서 Flyway가 스키마와 더미 데이터를 넣는다.
   3. 성공·실패와 관계없이(`trap`) 컨테이너와 네트워크를 제거한다.
 - `scripts/test-all.sh` (전체 회귀)
   1. group-api `test.sh`를 실행한다.
   2. member-api `test.sh`를 실행한다.
   3. 전체 스택을 별도 이름과 네트워크로 띄워 풀스택 e2e를 실행한다.
   4. 정리한다.
-- Gradle 의존성 캐시는 Docker 볼륨으로 재사용해 반복 실행 속도를 높인다.
-- 개발용으로 띄운 스택과 테스트 컨테이너는 이름·네트워크를 달리해 충돌하지 않게 한다.
+- Gradle 의존성 캐시는 서비스별 Docker 볼륨(`group-api-gradle-cache`, `member-api-gradle-cache`)으로 재사용해 반복 실행 속도를 높인다. 볼륨을 서비스마다 나눈 이유는 두 컨테이너가 같은 캐시를 동시에 쓸 때 생기는 Gradle 잠금 충돌을 피하기 위해서다.
+- 개발용으로 띄운 스택과 테스트 컨테이너는 이름·네트워크를 달리해 충돌하지 않게 한다 (`*-test`, `*-e2e`, `*-test-net`, `task-e2e-net`).
+- Gradle 테스트 태스크는 매번 실행되도록 up-to-date 검사와 빌드 캐시를 끈다. 테스트 결과가 DB 상태에 달려 있기 때문이다.
 
 ## 10. 확장 지점
 
@@ -386,22 +405,22 @@ sequenceDiagram
 
 ## 11. 기술 스택
 
-| 영역 | 선택 |
+| 영역 | 선택 (고정 버전) |
 |---|---|
-| 언어/런타임 | Kotlin 2.3+, JDK 25 (Gradle toolchain) |
-| 프레임워크 | Spring Boot 4.1+ (Web MVC, 가상 스레드) |
-| DB 접근 | Spring `JdbcClient` (조회 전용 SQL 프로젝션), Flyway |
+| 언어/런타임 | Kotlin 2.5.0, JDK 25 (Gradle toolchain) |
+| 프레임워크 | Spring Boot 4.2.0 / Spring Framework 7.1 (Web MVC, 가상 스레드) |
+| DB 접근 | Spring `JdbcClient` (조회 전용 SQL 프로젝션), Flyway 12 |
 | DB | PostgreSQL 18 |
 | 서비스 간 호출 | HTTP Interface(`@HttpExchange`) + `RestClient`, Spring Framework 7 내장 `@Retryable` |
-| API 문서 | springdoc-openapi (Swagger UI) |
+| API 문서 | springdoc-openapi 3.2.1 (Swagger UI) |
 | 로깅 | Spring Boot structured logging (ECS JSON) |
-| 테스트 | JUnit 5, MockK, WireMock, ArchUnit (JDK 25 호환 확인 후) |
-| 빌드 | Gradle 9+ (Kotlin DSL, 버전 카탈로그), 서비스별 독립 빌드 |
-| 컨테이너 | `gradle` (JDK 25) 빌드 이미지, `eclipse-temurin:25-jre` 실행 이미지, `postgres:18` |
+| 테스트 | JUnit 6 (Jupiter), MockK 1.14.13, WireMock 3.13.2, ArchUnit 1.5.1, `RestTestClient` |
+| 빌드 | Gradle 9.9.3 (Kotlin DSL, 버전 카탈로그, JVM Test Suite), 서비스별 독립 빌드 |
+| 컨테이너 | `eclipse-temurin:25-jdk` 빌드·테스트 이미지, `eclipse-temurin:25-jre` 실행 이미지, `postgres:18` |
 
-정확한 버전은 구현할 때 최신 릴리스를 확인해 버전 카탈로그에 고정한다.
+버전은 각 서비스의 `gradle/libs.versions.toml`에 고정한다. Spring 관련 라이브러리 버전은 Spring Boot BOM이 관리한다.
 
-### 최신 스펙 활용 계획
+### 최신 스펙 활용
 
 | 대상 | 활용 |
 |---|---|
@@ -410,9 +429,8 @@ sequenceDiagram
 | Spring Boot structured logging | 별도 인코더 라이브러리 없이 설정만으로 JSON 로그 파일을 남긴다. |
 | RFC 9457 ProblemDetail | 프레임워크 기본 지원으로 오류 응답 형식을 통일한다. |
 | Gradle 9 | 버전 카탈로그와 JDK toolchain을 쓴다. JVM Test Suite로 `e2eTest`·`systemTest` source set을 구성한다. |
-| Kotlin 2.3 | K2 컴파일러를 쓴다. Spring의 JSpecify null 정보를 Kotlin 타입으로 받는다. |
-
-각 기능의 세부 API는 구현할 때 확정한 버전의 공식 문서로 확인한다.
+| Kotlin 2.5 | K2 컴파일러를 쓴다. Spring의 JSpecify null 정보를 Kotlin 타입으로 받는다. `@JvmInline value class`로 `MemberId`를 감싼다. |
+| Spring Framework 7 테스트 | `RestTestClient`로 MockMvc 없이 실제 서버를 HTTP로 호출한다 (e2e·풀스택 e2e). |
 
 ## 12. 구현 순서
 
@@ -421,3 +439,5 @@ sequenceDiagram
 3. **scripts/**: `up.sh`, `down.sh`, `test-all.sh`와 풀스택 e2e
 4. **README**: 실행 방법을 자세히 적는다 (사전 준비, 구동, Swagger 확인, 테스트, 로그 위치, 정리)
 5. 전체 회귀 테스트를 실행한다
+
+모든 단계를 완료했고, 전체 회귀 테스트 116개가 통과했다 (2026-12-04).
