@@ -1,0 +1,6 @@
+build/
+.gradle/
+.kotlin/
+logs/
+src/test/
+src/e2eTest/
