@@ -1,0 +1,43 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: member-api
+  threads:
+    virtual:
+      enabled: true
+  # 로컬(호스트)에서 직접 실행할 때의 기본값. 컨테이너에서는 SPRING_DATASOURCE_* 환경 변수로 덮어쓴다.
+  datasource:
+    url: jdbc:postgresql://localhost:25432/member
+    username: member
+    password: member
+  flyway:
+    # migration: 스키마, seed: 더미 데이터 (infra/db 에서 classpath 로 포함된다)
+    locations: classpath:migration,classpath:seed
+  http:
+    serviceclient:
+      # group-api 호출 설정 (GroupApiClientConfig 의 HTTP Service 그룹 이름과 같다)
+      group-api:
+        base-url: ${GROUP_API_BASE_URL:http://localhost:8081}
+        connect-timeout: ${GROUP_API_CONNECT_TIMEOUT:1s}
+        read-timeout: ${GROUP_API_READ_TIMEOUT:2s}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  default-produces-media-type: application/json
+
+logging:
+  # JSON(ECS) 형식 파일 로그. 콘솔은 사람이 읽기 쉬운 기본 형식을 쓴다.
+  file:
+    name: ${LOG_DIR:logs}/member-api.json
+  structured:
+    format:
+      file: ecs
