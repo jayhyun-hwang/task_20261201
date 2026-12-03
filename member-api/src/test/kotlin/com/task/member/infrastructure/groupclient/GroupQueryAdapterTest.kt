@@ -96,6 +96,17 @@ class GroupQueryAdapterTest {
     }
 
     @Test
+    fun `summary 응답의 멤버 ID 형식이 틀리면 사용자 오류가 아니라 GroupServiceContractException`() {
+        every { client.getGroupSummaries(any()) } returns GroupSummaryListPayload(
+            listOf(GroupSummaryPayload("arutjf9348", "Test1", listOf(GroupMemberPayload("NOT-VALID", "Editor")))),
+        )
+
+        assertThatThrownBy { adapter.findMemberships(listOf(member1)) }
+            .isInstanceOf(GroupServiceContractException::class.java)
+            .hasMessageContaining("NOT-VALID")
+    }
+
+    @Test
     fun `IOException 원인의 접근 오류도 재시도 대상 예외로 바꾼다`() {
         every { client.getMemberGroup(any()) } throws ResourceAccessException("refused", IOException("Connection refused"))
 
