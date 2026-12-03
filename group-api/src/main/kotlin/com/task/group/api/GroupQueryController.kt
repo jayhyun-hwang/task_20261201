@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.media.Content
 import io.swagger.v3.oas.annotations.media.Schema
 import io.swagger.v3.oas.annotations.responses.ApiResponse
 import io.swagger.v3.oas.annotations.tags.Tag
+import org.springframework.http.MediaType
 import org.springframework.http.ProblemDetail
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
@@ -19,7 +20,8 @@ import org.springframework.web.bind.annotation.RestController
 
 @Tag(name = "Group Query (internal)", description = "member-api 가 호출하는 그룹 조회 API")
 @RestController
-@RequestMapping("/api")
+// 응답은 명세대로 JSON 만 낸다. (클래스패스의 YAML 변환기 때문에 Accept: application/yaml 이면 YAML 로 응답하던 것을 막는다)
+@RequestMapping("/api", produces = [MediaType.APPLICATION_JSON_VALUE])
 class GroupQueryController(
     private val getGroupSummaries: GetGroupSummariesHandler,
     private val getMemberGroup: GetMemberGroupHandler,

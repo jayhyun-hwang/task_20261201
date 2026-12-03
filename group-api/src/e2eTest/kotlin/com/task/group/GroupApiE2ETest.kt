@@ -212,6 +212,12 @@ class GroupApiE2ETest {
         }
 
         @Test
+        fun `JSON 이 아닌 응답 형식(YAML)을 요청하면 406`() {
+            client.get().uri("/api/group?memberId={id}", SPEC_MEMBER_1).header("Accept", "application/yaml").exchange()
+                .expectProblem(406, "INVALID_REQUEST")
+        }
+
+        @Test
         fun `허용하지 않는 메서드는 405 METHOD_NOT_ALLOWED`() {
             client.post().uri("/api/group?memberId={id}", SPEC_MEMBER_1).exchange().expectProblem(405, "METHOD_NOT_ALLOWED")
         }

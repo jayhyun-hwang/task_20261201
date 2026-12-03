@@ -411,6 +411,14 @@ class MemberApiE2ETest {
         fun `없는 경로는 404 NOT_FOUND`() {
             client.get().uri("/api/nothing").exchange().expectProblem(404, "NOT_FOUND")
         }
+
+        @Test
+        fun `JSON 이 아닌 응답 형식(YAML)을 요청하면 406 이고 group-api 를 호출하지 않는다`() {
+            client.get().uri("/api/member/{id}", SPEC_MEMBER_ID).header("Accept", "application/yaml").exchange()
+                .expectProblem(406, "INVALID_REQUEST")
+
+            groupApi.verify(0, getRequestedFor(urlPathEqualTo("/api/group")))
+        }
     }
 
     private data class Member(val id: String, val name: String)
