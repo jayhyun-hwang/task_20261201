@@ -28,10 +28,16 @@ management:
     web:
       exposure:
         include: health
+  tracing:
+    sampling:
+      # exporter 가 없으므로 비용이 작다. 모든 요청에 trace ID 를 붙여 로그를 서비스 간에 이어 보기 위해 100% 로 둔다.
+      probability: 1.0
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+  # docs/openapi.yaml 스냅샷과 비교하므로 출력 순서를 고정한다.
+  writer-with-order-by-keys: true
   default-produces-media-type: application/json
 
 logging:

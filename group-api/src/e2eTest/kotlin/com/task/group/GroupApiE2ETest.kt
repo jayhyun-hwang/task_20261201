@@ -1,5 +1,6 @@
 package com.task.group
 
+import com.jayway.jsonpath.JsonPath
 import com.task.group.SeedData.GROUP_1_ID
 import com.task.group.SeedData.GROUP_1_NAME
 import com.task.group.SeedData.GROUP_1_SIZE
@@ -11,6 +12,8 @@ import com.task.group.SeedData.SPEC_MEMBER_1
 import com.task.group.SeedData.SPEC_MEMBER_2
 import com.task.group.SeedData.UNGROUPED
 import com.task.group.SeedData.UNKNOWN
+import com.task.group.api.TRACE_ID_HEADER
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
@@ -140,7 +143,68 @@ class GroupApiE2ETest {
     }
 
     @Nested
+    inner class `추적과 접근 로그` {
+
+        @Test
+        fun `traceparent 가 없으면 새 trace 를 만들어 X-Trace-Id 로 내려준다`() {
+            val traceId = client.get().uri("/api/group?memberId={id}", SPEC_MEMBER_1).exchange()
+                .expectStatus().isOk()
+                .expectBody(String::class.java).returnResult()
+                .responseHeaders.getFirst(TRACE_ID_HEADER)
+
+            assertThat(traceId).matches("[0-9a-f]{32}")
+        }
+
+        @Test
+        fun `member-api 가 보낸 traceparent 의 trace 를 이어받는다`() {
+            val traceId = newTraceId()
+
+            client.get().uri("/api/group?memberId={id}", SPEC_MEMBER_1).header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(TRACE_ID_HEADER, traceId)
+        }
+
+        @Test
+        fun `오류 응답의 traceId 는 X-Trace-Id 헤더와 같다`() {
+            val traceId = newTraceId()
+
+            client.get().uri("/api/group?memberId={id}", UNGROUPED.first()).header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isNotFound()
+                .expectHeader().valueEquals(TRACE_ID_HEADER, traceId)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("MEMBER_GROUP_NOT_FOUND")
+                .jsonPath("$.traceId").isEqualTo(traceId)
+        }
+
+        @Test
+        fun `요청마다 trace ID 가 붙은 접근 로그를 JSON 로그 파일에 남긴다`() {
+            val traceId = newTraceId()
+
+            client.get().uri("/api/group?memberId={id}", SPEC_MEMBER_1).header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isOk()
+
+            val line = awaitLogLine { traceId in it && "GET /api/group?memberId=$SPEC_MEMBER_1 200" in it }
+            assertThat(JsonPath.read<String>(line, "$.log.level")).isEqualTo("INFO")
+            assertThat(JsonPath.read<String>(line, "$.traceId")).isEqualTo(traceId)
+            assertThat(JsonPath.read<String>(line, "$.url.path")).isEqualTo("/api/group")
+            assertThat(JsonPath.read<String>(line, "$.url.query")).isEqualTo("memberId=$SPEC_MEMBER_1")
+            assertThat(JsonPath.read<Int>(line, "$.http.response.status_code")).isEqualTo(200)
+        }
+    }
+
+    @Nested
     inner class `운영 엔드포인트` {
+
+        @Test
+        fun `OpenAPI 문서가 커밋된 스냅샷 docs-openapi_yaml 과 같다`() {
+            // 응답 Content-Type(application/vnd.oai.openapi)에 charset 이 없어 String 으로 받으면 ISO-8859-1 로 읽힌다.
+            val actual = client.get().uri("/v3/api-docs.yaml").exchange()
+                .expectStatus().isOk()
+                .expectBody(ByteArray::class.java).returnResult().responseBody!!
+                .toString(Charsets.UTF_8)
+
+            verifyOpenApiSnapshot(actual)
+        }
 
         @Test
         fun `없는 경로는 404 NOT_FOUND`() {

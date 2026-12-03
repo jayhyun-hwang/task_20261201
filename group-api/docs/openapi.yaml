@@ -1,0 +1,194 @@
+openapi: 3.1.0
+info:
+  description: |-
+    그룹 조회 서비스. 사용자에게 직접 노출하지 않는 internal service 로, member-api 가 호출한다.
+    - 시각은 모두 UTC 이며 `yyyy-MM-dd HH:mm` 형식이다.
+    - 오류는 RFC 9457 ProblemDetail 형식이며 `code` 필드로 원인을 구분한다.
+    - 모든 응답에 `X-Trace-Id` 헤더로 trace ID 를 내려준다. 오류 응답에는 같은 값이 `traceId` 필드로도 들어간다.
+    - 요청에 W3C `traceparent` 헤더가 있으면(member-api 가 보낸다) 그 trace 를 이어받는다.
+  title: Group API (internal)
+  version: v1
+servers:
+- description: 이 문서를 제공하는 서버
+  url: /
+tags:
+- description: member-api 가 호출하는 그룹 조회 API
+  name: Group Query (internal)
+paths:
+  /api/group:
+    get:
+      description: 멤버 ID 를 받아 해당 멤버가 소속된 그룹의 상세 정보를 반환한다.
+      operationId: getMemberGroup
+      parameters:
+      - description: 멤버 ID
+        example: tu3fgxd45k
+        in: query
+        name: memberId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberGroupResponse"
+          description: 조회 성공
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+          description: "memberId 누락(INVALID_REQUEST), 형식 오류(INVALID_MEMBER_ID)"
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+          description: 소속 그룹 없음(MEMBER_GROUP_NOT_FOUND)
+      summary: 특정 멤버의 소속 그룹 상세
+      tags:
+      - Group Query (internal)
+  /api/groups/summary:
+    get:
+      description: "멤버들이 소속된 그룹의 이름과 그룹 내 권한을 반환한다. 소속 그룹이 없거나 존재하지 않는 멤버 ID 는 결과에\
+        서 빠지고, 중복 ID 는 하나로 합친다."
+      operationId: getGroupSummaries
+      parameters:
+      - description: 멤버 ID 목록 (1~100개). 쉼표로 구분하거나 파라미터를 반복한다.
+        example: "tu3fgxd45k,dj8fy4bewk"
+        in: query
+        name: memberIds
+        required: true
+        schema:
+          type: array
+          items:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupSummaryListResponse"
+          description: 조회 성공 (소속 그룹이 하나도 없으면 groups 는 빈 배열)
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+          description: "memberIds 누락·빈 값·100개 초과(INVALID_REQUEST), 형식 오류(INVALID_MEMBER_ID)"
+      summary: 멤버 ID 배열 기반 그룹 요약
+      tags:
+      - Group Query (internal)
+components:
+  schemas:
+    GroupMemberResponse:
+      type: object
+      properties:
+        memberId:
+          type: string
+          example: tu3fgxd45k
+        permission:
+          type: string
+          description: 그룹 내 권한
+          enum:
+          - Viewer
+          - Editor
+          - Admin
+          example: Editor
+      required:
+      - memberId
+      - permission
+    GroupSummaryListResponse:
+      type: object
+      description: 멤버 ID 배열 기반 그룹 요약
+      properties:
+        groups:
+          type: array
+          description: 요청한 멤버들이 소속된 그룹. 그룹 이름 순
+          items:
+            $ref: "#/components/schemas/GroupSummaryResponse"
+      required:
+      - groups
+    GroupSummaryResponse:
+      type: object
+      properties:
+        groupId:
+          type: string
+          example: arutjf9348
+        groupName:
+          type: string
+          example: Test1
+        members:
+          type: array
+          description: 요청한 멤버 중 이 그룹 소속인 멤버
+          items:
+            $ref: "#/components/schemas/GroupMemberResponse"
+        totalMemberCount:
+          type: integer
+          format: int32
+          description: 그룹 전체 인원 (요청한 멤버 수가 아니다)
+          example: 2
+      required:
+      - groupId
+      - groupName
+      - members
+      - totalMemberCount
+    MemberGroupResponse:
+      type: object
+      description: 특정 멤버의 소속 그룹 상세
+      properties:
+        groupId:
+          type: string
+          example: arutjf9348
+        groupName:
+          type: string
+          example: Test1
+        memberId:
+          type: string
+          example: tu3fgxd45k
+        permission:
+          type: string
+          description: 그룹 내 권한
+          enum:
+          - Viewer
+          - Editor
+          - Admin
+          example: Editor
+        pricing:
+          type: string
+          enum:
+          - Free
+          - Advanced
+          - Premium
+          example: Premium
+        registeredDate:
+          type: string
+          description: "멤버가 그룹에 추가된 시각 (UTC, yyyy-MM-dd HH:mm)"
+          example: 2026-08-15 13:00
+      required:
+      - groupId
+      - groupName
+      - memberId
+      - permission
+      - pricing
+      - registeredDate
+    ProblemDetail:
+      type: object
+      properties:
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri
+        properties:
+          type: object
+          additionalProperties: {}
+        status:
+          type: integer
+          format: int32
+        title:
+          type: string
+        type:
+          type: string
+          format: uri

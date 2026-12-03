@@ -4,8 +4,10 @@ import com.task.member.application.port.GroupServiceUnavailableException
 import com.task.member.application.query.InvalidQueryException
 import com.task.member.application.query.MemberNotFoundException
 import com.task.member.domain.InvalidMemberIdException
+import io.micrometer.tracing.Tracer
 import jakarta.servlet.http.HttpServletRequest
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.HttpStatusCode
@@ -42,10 +44,13 @@ enum class ErrorCode(val status: HttpStatus) {
 
 /**
  * 모든 오류를 RFC 9457 ProblemDetail + `code` 형식으로 통일한다.
+ * `traceId` 필드에는 응답 헤더 X-Trace-Id 와 같은 값을 넣어, 오류를 로그에서 바로 찾을 수 있게 한다.
  * group-api 의 계약 위반(GroupServiceContractException)과 그 밖의 예외는 내부 정보를 숨기고 500 으로 응답한다.
  */
 @RestControllerAdvice
-class ApiExceptionHandler : ResponseEntityExceptionHandler() {
+class ApiExceptionHandler(
+    private val tracer: ObjectProvider<Tracer>,
+) : ResponseEntityExceptionHandler() {
 
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -81,6 +86,7 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
         val response = super.handleExceptionInternal(ex, body, headers, statusCode, request)
         (response?.body as? ProblemDetail)?.let { problem ->
             problem.setProperty("code", ErrorCode.fromStatus(statusCode).name)
+            tracer.currentTraceId()?.let { problem.setProperty("traceId", it) }
             if (problem.instance == null && request is ServletWebRequest) {
                 problem.instance = URI.create(request.request.requestURI)
             }
@@ -92,6 +98,7 @@ class ApiExceptionHandler : ResponseEntityExceptionHandler() {
         val problem = ProblemDetail.forStatusAndDetail(code.status, detail ?: code.status.reasonPhrase).apply {
             instance = URI.create(request.requestURI)
             setProperty("code", code.name)
+            tracer.currentTraceId()?.let { setProperty("traceId", it) }
         }
         return ResponseEntity.status(code.status).body(problem)
     }

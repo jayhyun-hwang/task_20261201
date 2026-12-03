@@ -2,10 +2,12 @@ package com.task.member
 
 import com.github.tomakehurst.wiremock.WireMockServer
 import com.github.tomakehurst.wiremock.client.WireMock.aResponse
+import com.github.tomakehurst.wiremock.client.WireMock.containing
 import com.github.tomakehurst.wiremock.client.WireMock.equalTo
 import com.github.tomakehurst.wiremock.client.WireMock.get
 import com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor
 import com.github.tomakehurst.wiremock.client.WireMock.havingExactly
+import com.github.tomakehurst.wiremock.client.WireMock.matching
 import com.github.tomakehurst.wiremock.client.WireMock.okJson
 import com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration.options
@@ -19,7 +21,9 @@ import com.task.member.SeedData.SPEC_MEMBER_ID
 import com.task.member.SeedData.SPEC_MEMBER_NAME
 import com.task.member.SeedData.TOTAL_MEMBERS
 import com.task.member.SeedData.UNKNOWN
+import com.jayway.jsonpath.JsonPath
 import com.task.member.api.MemberListResponse
+import com.task.member.api.TRACE_ID_HEADER
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
@@ -31,6 +35,7 @@ import org.springframework.http.MediaType
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.servlet.client.RestTestClient
+import java.nio.file.Files
 
 /**
  * 앱을 실제로 띄워 HTTP 로 호출한다.
@@ -185,6 +190,22 @@ class MemberApiE2ETest {
             groupApi.verify(1, getRequestedFor(urlPathEqualTo("/api/groups/summary")))
         }
 
+        @Test
+        fun `group-api 가 형식이 틀린 멤버 ID 를 반환하면 재시도 없이 500 INTERNAL_ERROR`() {
+            stubSummary(
+                """
+                {"groups": [
+                  {"groupId": "arutjf9348", "groupName": "Test1", "totalMemberCount": 15,
+                   "members": [{"memberId": "NOT-VALID", "permission": "Editor"}]}
+                ]}
+                """,
+            )
+
+            client.get().uri("/api/members").exchange().expectProblem(500, "INTERNAL_ERROR")
+
+            groupApi.verify(1, getRequestedFor(urlPathEqualTo("/api/groups/summary")))
+        }
+
         private fun fetchAll(sort: String): List<Member> =
             client.get().uri("/api/members?size=100&sort={sort}", sort).exchange()
                 .expectStatus().isOk()
@@ -274,7 +295,94 @@ class MemberApiE2ETest {
     }
 
     @Nested
+    inner class `추적과 접근 로그` {
+
+        @Test
+        fun `응답의 X-Trace-Id 와 같은 trace 를 group-api 호출에 traceparent 로 전달한다`() {
+            stubSummary("""{"groups": []}""")
+
+            val traceId = client.get().uri("/api/members?size=1").exchange()
+                .expectStatus().isOk()
+                .expectBody(String::class.java).returnResult()
+                .responseHeaders.getFirst(TRACE_ID_HEADER)
+
+            assertThat(traceId).matches("[0-9a-f]{32}")
+            groupApi.verify(
+                getRequestedFor(urlPathEqualTo("/api/groups/summary"))
+                    // flags 는 sampled(01)에 OpenTelemetry 가 random trace ID 표시(02)를 더해 03 이 될 수 있다.
+                    .withHeader("traceparent", matching("00-$traceId-[0-9a-f]{16}-[0-9a-f]{2}")),
+            )
+        }
+
+        @Test
+        fun `클라이언트가 보낸 traceparent 의 trace 를 이어받아 group-api 까지 전달한다`() {
+            stubSummary("""{"groups": []}""")
+            val traceId = newTraceId()
+
+            client.get().uri("/api/members?size=1").header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(TRACE_ID_HEADER, traceId)
+
+            groupApi.verify(getRequestedFor(urlPathEqualTo("/api/groups/summary")).withHeader("traceparent", containing(traceId)))
+        }
+
+        @Test
+        fun `재시도한 group-api 호출도 같은 trace 이고, 503 오류 응답에 traceId 가 있다`() {
+            groupApi.stubFor(get(urlPathEqualTo("/api/group")).willReturn(aResponse().withStatus(500)))
+            val traceId = newTraceId()
+
+            client.get().uri("/api/member/{id}", SPEC_MEMBER_ID).header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isEqualTo(503)
+                .expectHeader().valueEquals(TRACE_ID_HEADER, traceId)
+                .expectBody().jsonPath("$.traceId").isEqualTo(traceId)
+
+            groupApi.verify(2, getRequestedFor(urlPathEqualTo("/api/group")).withHeader("traceparent", containing(traceId)))
+        }
+
+        @Test
+        fun `요청마다 trace ID 가 붙은 접근 로그를 JSON 로그 파일에 남긴다`() {
+            val traceId = newTraceId()
+
+            client.get().uri("/api/member/{id}", UNKNOWN).header("traceparent", traceparent(traceId)).exchange()
+                .expectStatus().isNotFound()
+
+            val line = awaitLogLine { traceId in it && "GET /api/member/$UNKNOWN 404" in it }
+            assertThat(JsonPath.read<String>(line, "$.log.level")).isEqualTo("INFO")
+            assertThat(JsonPath.read<String>(line, "$.traceId")).isEqualTo(traceId)
+            assertThat(JsonPath.read<String>(line, "$.http.request.method")).isEqualTo("GET")
+            assertThat(JsonPath.read<String>(line, "$.url.path")).isEqualTo("/api/member/$UNKNOWN")
+            assertThat(JsonPath.read<Int>(line, "$.http.response.status_code")).isEqualTo(404)
+            assertThat(JsonPath.read<Number>(line, "$.event.duration").toLong()).isPositive()
+        }
+
+        @Test
+        fun `헬스체크 요청은 접근 로그를 남기지 않는다`() {
+            val healthTrace = newTraceId()
+            val apiTrace = newTraceId()
+
+            client.get().uri("/actuator/health").header("traceparent", traceparent(healthTrace)).exchange().expectStatus().isOk()
+            client.get().uri("/api/member/{id}", UNKNOWN).header("traceparent", traceparent(apiTrace)).exchange()
+                .expectStatus().isNotFound()
+
+            // 뒤에 보낸 /api 요청의 로그가 기록될 때까지 기다린 뒤, 앞선 헬스체크 로그가 없는지 본다.
+            awaitLogLine { apiTrace in it }
+            assertThat(Files.readAllLines(testLogFile)).noneMatch { healthTrace in it }
+        }
+    }
+
+    @Nested
     inner class `운영 엔드포인트` {
+
+        @Test
+        fun `OpenAPI 문서가 커밋된 스냅샷 docs-openapi_yaml 과 같다`() {
+            // 응답 Content-Type(application/vnd.oai.openapi)에 charset 이 없어 String 으로 받으면 ISO-8859-1 로 읽힌다.
+            val actual = client.get().uri("/v3/api-docs.yaml").exchange()
+                .expectStatus().isOk()
+                .expectBody(ByteArray::class.java).returnResult().responseBody!!
+                .toString(Charsets.UTF_8)
+
+            verifyOpenApiSnapshot(actual)
+        }
 
         @Test
         fun `health 는 group-api 상태와 무관하게 UP 이다`() {

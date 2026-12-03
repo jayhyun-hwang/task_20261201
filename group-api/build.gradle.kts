@@ -41,6 +41,8 @@ dependencies {
     implementation(libs.spring.boot.starter.jdbc)
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.spring.boot.starter.actuator)
+    implementation(libs.spring.boot.micrometer.tracing.opentelemetry)
+    implementation(libs.micrometer.tracing.bridge.otel)
     implementation(libs.springdoc.openapi.webmvc.ui)
     implementation(libs.jackson.module.kotlin)
     implementation(libs.kotlin.reflect)
@@ -103,6 +105,13 @@ configurations.named("e2eTestImplementation") {
 
 tasks.named("check") {
     dependsOn(testing.suites.named("e2eTest"))
+}
+
+// API 시그니처 스냅샷(docs/openapi.yaml). 실행 중인 앱의 OpenAPI 문서와 다르면 e2e 가 실패한다.
+// 의도한 API 변경이면 `infra/test.sh e2eTest -PupdateOpenApi` 로 파일을 갱신한다.
+tasks.named<Test>("e2eTest") {
+    systemProperty("openapi.snapshot", layout.projectDirectory.file("docs/openapi.yaml").asFile.path)
+    systemProperty("openapi.update", providers.gradleProperty("updateOpenApi").isPresent)
 }
 
 tasks.bootJar {
