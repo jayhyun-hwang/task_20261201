@@ -114,6 +114,11 @@ tasks.named<Test>("e2eTest") {
     systemProperty("openapi.update", providers.gradleProperty("updateOpenApi").isPresent)
 }
 
+// 로컬 런타임 실행(./gradlew bootRun)도 컨테이너(Dockerfile ENTRYPOINT)와 같게 JVM 시간대를 UTC 로 고정한다.
+tasks.bootRun {
+    jvmArgs("-Duser.timezone=UTC")
+}
+
 tasks.bootJar {
     archiveFileName = "app.jar"
 }

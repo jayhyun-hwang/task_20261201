@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/up.sh 로 띄운 전체 스택을 정리한다. (컨테이너 4개와 task-net 네트워크)
+# scripts/up.sh 로 띄운 전체 스택(컨테이너 4개)이나 scripts/db-up.sh 로 띄운 DB 2개를 정리한다. task-net 네트워크도 지운다.
 #
 #   사용법: scripts/down.sh
 set -euo pipefail
