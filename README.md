@@ -1,5 +1,8 @@
 # task_20261201
 
+- API 명세: [docs/spec.md](docs/spec.md)
+- 설계 문서: [docs/architecture.md](docs/architecture.md)
+
 ## 사용한 AI 도구
 
 | 항목 | 내용 |

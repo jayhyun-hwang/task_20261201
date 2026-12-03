@@ -1,0 +1,356 @@
+# 설계 문서
+
+[API 명세](spec.md)와 과제 조건을 바탕으로 정한 구조와 설계 결정을 정리한다.
+
+## 1. 요구사항 요약
+
+- **member-api**(멤버 조회, 외부 공개)와 **group-api**(그룹 조회, internal)를 물리적으로 분리한다. 둘 다 localhost에서 포트로 구분한다.
+- 서비스 간 직접 참조는 금지한다. 메시지 브로커 없이 HTTP API 호출로만 데이터를 얻는다.
+- 멤버는 그룹에 0~1개 소속된다. 그룹에는 여러 멤버가 있다.
+  - 요금제(Pricing): `Free` / `Advanced` / `Premium`
+  - 그룹 내 권한(Permission): `Viewer` / `Editor` / `Admin`
+- JDK 25, Kotlin 2.3+, Spring Boot 4.1+, Gradle 9+로 CQRS 형태의 변경에 쉬운 구조를 만든다.
+- 서비스별 Postgres를 1개씩 둔다. docker compose 없이 docker 스크립트로 모든 컨테이너를 구동한다. 로컬에는 Docker만 있으면 된다.
+- 로그는 JSON 파일로 기록하고 git에서 제외한다. 명세는 Swagger UI로 확인한다.
+- 더미 데이터는 멤버 100명, 그룹 10개다.
+- 테스트는 테스트 전용 DB를 띄워 실행하고 끝나면 종료한다. unit과 e2e를 작성하고, 모든 작업이 끝나면 전체 회귀 테스트를 실행한다.
+
+## 2. 설계 결정
+
+| # | 쟁점 | 결정 |
+|---|---|---|
+| 1 | 서비스 간 코드 공유 | **금지.** 공유 client 모듈을 두지 않는다. member-api는 group-api 응답용 DTO와 HTTP 클라이언트를 직접 갖는다. 계약은 group-api의 OpenAPI 문서와 테스트로 맞춘다. |
+| 2 | group-api 장애·타임아웃 | member-api는 목록과 상세 모두 **503 + ProblemDetail**로 응답한다 (재시도 1회 후). 그룹 정보를 비운 부분 응답은 하지 않는다. |
+| 3 | 그룹 소속 | **0~1개.** 미소속 멤버는 목록에서 `group`·`permission`이 `null`이고, 상세에서 `group`이 `null`이다. |
+| 4 | 목록 페이징 메타데이터 | 명세 필드는 그대로 두고 `page` 객체를 추가한다. |
+| 5 | 요청 파라미터 전달 | GET 요청의 Body는 받지 않는다. **query string**(또는 path)으로만 받는다. |
+| 6 | summary의 의미 | `totalMemberCount`는 그룹 전체 인원이다. `members`에는 요청한 멤버 중 그 그룹 소속인 멤버만 담는다. 없는 ID는 무시하고, 중복 ID는 하나로 합친다. |
+| 7 | 상세의 `group.registeredDate` | 멤버가 그룹에 추가된 시각이다 (group-api `/api/group`의 값). 그룹 생성 시각은 노출하지 않는다. |
+| 8 | 서비스 구분 | 포트로 구분한다: member-api `8080`, group-api `8081` |
+| 9 | CQRS Command 측 | 명세에 쓰기 기능이 없으므로 **Query 측만 구현**한다. Command 측 확장 방법은 [10장](#10-확장-지점)에 적는다. |
+| 10 | 테스트 실행 | 스크립트가 테스트 DB 컨테이너를 띄우고, Gradle도 컨테이너에서 실행한 뒤 종료 시 정리한다. **테스트 DB에도 더미 데이터를 넣고** 그 데이터로 테스트한다. |
+| 11 | 시간 | 모두 **UTC**로 다룬다. DB는 `timestamptz`를 쓰고, 응답은 명세 형식 `yyyy-MM-dd HH:mm`(UTC)을 따른다. 시간대 변환은 클라이언트가 한다. |
+| 12 | ID 형식 | 영소문자와 숫자로 된 10자리(`^[a-z0-9]{10}$`)다. 형식이 다르면 400으로 응답한다. |
+
+## 3. 디렉터리 구조
+
+```
+task_20261201/
+├─ README.md                    # 실행 방법, 사용 도구/모델
+├─ CLAUDE.md
+├─ docs/
+│  ├─ spec.md                   # 원본 API 명세
+│  └─ architecture.md           # 이 문서
+├─ scripts/                     # 두 서비스를 묶어 다루는 스크립트
+│  ├─ up.sh / down.sh           # 전체 스택 구동/정리
+│  └─ test-all.sh               # 전체 회귀 테스트
+├─ group-api/                   # 독립된 Gradle 빌드 (자체 wrapper·버전 카탈로그)
+│  ├─ infra/
+│  │  ├─ Dockerfile             # 멀티스테이지: gradle(JDK 25) 빌드 → temurin 25 JRE 실행
+│  │  ├─ db/migration/          # 스키마 (Flyway)
+│  │  ├─ db/seed/               # 더미 데이터 (Flyway, 로컬·테스트 공통)
+│  │  ├─ run.sh / stop.sh       # 이 서비스의 DB·앱 컨테이너 구동/정리
+│  │  └─ test.sh                # 테스트 DB 기동 → 컨테이너에서 gradle test → 정리
+│  ├─ src/main/kotlin/com/task/group/
+│  ├─ src/test/kotlin/          # unit
+│  ├─ src/e2eTest/kotlin/       # e2e (실제 DB 연동)
+│  └─ logs/                     # JSON 로그 (git 제외)
+└─ member-api/
+   ├─ infra/                    # group-api와 같은 구성
+   ├─ src/main/kotlin/com/task/member/
+   ├─ src/test/kotlin/          # unit
+   ├─ src/e2eTest/kotlin/       # e2e (실제 DB + WireMock group-api)
+   ├─ src/systemTest/kotlin/    # 풀스택 e2e (실제 group-api 연동)
+   └─ logs/
+```
+
+- 두 서비스는 서로를 참조하지 않는다. 각자 독립된 Gradle 빌드이고 Docker 이미지도 따로 만든다.
+- `infra/db`는 Gradle 리소스 디렉터리로 등록해 Flyway가 classpath에서 읽는다. SQL 파일은 `infra/`에만 둔다.
+
+## 4. 런타임 구성
+
+```mermaid
+flowchart LR
+    client([Client / Swagger UI]) -->|":8080"| member[member-api]
+    member -->|"HTTP :8081"| group[group-api]
+    member --> mdb[(member-db<br/>postgres 18)]
+    group --> gdb[(group-db<br/>postgres 18)]
+```
+
+| 컨테이너 | 내부 포트 | 호스트 포트 | 비고 |
+|---|---|---|---|
+| member-api | 8080 | 8080 | 외부 공개 API |
+| group-api | 8081 | 8081 | internal. Swagger 확인용으로만 호스트에 노출 |
+| member-db | 5432 | 15432 | 디버깅용 노출 (로컬 Postgres와 충돌 방지) |
+| group-db | 5432 | 15433 | 디버깅용 노출 |
+
+- 컨테이너는 모두 `task-net` 네트워크에 붙는다. member-api는 `http://group-api:8081`로 group-api를 호출한다. 이 주소는 환경 변수로 바꿀 수 있다.
+- DB는 볼륨을 쓰지 않는다. 기동할 때마다 같은 더미 데이터로 시작한다.
+- 컨테이너와 JVM의 시간대는 `UTC`로 고정한다.
+
+## 5. API
+
+명세는 기준 path만 정했으므로 하위 path와 query string은 아래처럼 정한다. 응답 필드의 값 표기는 명세를 따른다 (`Premium`, `Editor` 등).
+
+### member-api (`:8080`)
+
+#### `GET /api/members` — 멤버 목록
+
+| 파라미터 | 위치 | 기본값 | 규칙 |
+|---|---|---|---|
+| `page` | query | `0` | 0 이상 |
+| `size` | query | `20` | 1~100 |
+| `sort` | query | `name,asc` | `name,asc` 또는 `name,desc`만 허용. 이름이 같으면 `id` 오름차순으로 2차 정렬 |
+
+```json
+{
+  "members": [
+    { "id": "tu3fgxd45k", "name": "user1", "group": "Test1", "permission": "Editor" },
+    { "id": "q8w2mzk1ab", "name": "user3", "group": null, "permission": null }
+  ],
+  "page": { "number": 0, "size": 20, "totalElements": 100, "totalPages": 5 }
+}
+```
+
+#### `GET /api/member/{memberId}` — 멤버 상세
+
+응답은 명세와 같다. 그룹 미소속이면 `"group": null`이다.
+
+### group-api (`:8081`, internal)
+
+#### `GET /api/groups/summary?memberIds=a,b,c` — 멤버 ID 배열 기반 그룹 요약
+
+- `memberIds`: 1~100개. 쉼표로 구분하거나 파라미터를 반복해서 보낸다.
+- 응답은 명세와 같다. 소속된 그룹이 하나도 없으면 `"groups": []`다.
+
+#### `GET /api/group?memberId=...` — 특정 멤버의 소속 그룹 상세
+
+- 응답은 명세와 같다. 소속 그룹이 없으면 404 `MEMBER_GROUP_NOT_FOUND`다.
+
+### 오류 응답
+
+모든 오류는 RFC 9457 `ProblemDetail` 형식이며 식별용 `code` 필드를 추가한다.
+
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Member not found: tu3fgxd45k",
+  "instance": "/api/member/tu3fgxd45k",
+  "code": "MEMBER_NOT_FOUND"
+}
+```
+
+| 서비스 | 상황 | status | code |
+|---|---|---|---|
+| member | page·size·sort 형식 오류, 허용되지 않은 정렬 키 | 400 | `INVALID_REQUEST` |
+| member | memberId 형식 오류 | 400 | `INVALID_MEMBER_ID` |
+| member | 멤버 없음 | 404 | `MEMBER_NOT_FOUND` |
+| member | group-api 연결 실패·타임아웃·5xx (재시도 1회 후) | 503 | `GROUP_SERVICE_UNAVAILABLE` |
+| member | group-api가 예상하지 못한 4xx 반환 (계약 위반) | 500 | `INTERNAL_ERROR` |
+| group | memberIds 누락·빈 값·100개 초과·형식 오류 | 400 | `INVALID_REQUEST` |
+| group | memberId 누락·형식 오류 | 400 | `INVALID_MEMBER_ID` |
+| group | 소속 그룹 없음 | 404 | `MEMBER_GROUP_NOT_FOUND` |
+
+### Swagger UI
+
+- member-api: http://localhost:8080/swagger-ui.html
+- group-api: http://localhost:8081/swagger-ui.html
+
+## 6. 서비스 내부 구조 (CQRS + 포트/어댑터)
+
+```
+com.task.member                     com.task.group
+├─ api/                             ├─ api/
+├─ application/                     ├─ application/
+│  ├─ query/                        │  ├─ query/
+│  └─ port/                         │  └─ port/
+├─ domain/                          ├─ domain/
+└─ infrastructure/                  └─ infrastructure/
+   ├─ persistence/                     ├─ persistence/
+   ├─ groupclient/                     └─ config/
+   └─ config/
+```
+
+| 계층 | 역할 | 예시 |
+|---|---|---|
+| `api` | 들어오는 쪽 어댑터. 요청 검증, Query 생성, 응답 DTO 변환, 예외 → ProblemDetail | `MemberQueryController` |
+| `application/query` | Query 객체, `QueryHandler`, 조회 전용 모델(View) | `GetMembersQuery`, `GetMembersHandler`, `MemberSummaryView` |
+| `application/port` | 나가는 쪽 의존을 추상화한 인터페이스 | `MemberReadPort`, `GroupQueryPort` |
+| `domain` | 값 객체와 규칙 | `MemberId`, `Permission`, `Pricing`, `PageQuery` |
+| `infrastructure/persistence` | JdbcClient로 조회 모델 전용 SQL을 실행하는 포트 구현 | `JdbcMemberReadAdapter` |
+| `infrastructure/groupclient` | group-api HTTP 클라이언트(`@HttpExchange`)와 **자체 DTO**, 응답을 View로 변환하는 포트 구현 | `GroupApiClient`, `GroupQueryAdapter` |
+| `infrastructure/config` | HTTP 클라이언트(타임아웃·재시도), Jackson(UTC), OpenAPI 설정 | |
+
+- **의존 방향:** `api → application → domain`. `infrastructure`는 `application/port`를 구현한다. `application`은 `api`나 `infrastructure`를 모른다.
+- `QueryHandler` 같은 공통 추상화도 서비스마다 각자 정의한다 (결정 1).
+- 조회 측은 JPA 엔티티 대신 화면(응답)에 맞춘 SQL 프로젝션으로 View를 바로 만든다.
+
+### 요청 흐름
+
+멤버 목록. 페이지 단위로 group-api를 1번만 호출하므로 N+1이 생기지 않는다.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant M as member-api
+    participant MDB as member-db
+    participant G as group-api
+    C->>M: GET /api/members?page=0&size=20&sort=name,asc
+    M->>MDB: 이름 정렬로 한 페이지 조회 + 전체 개수
+    M->>G: GET /api/groups/summary?memberIds=...(페이지 내 ID)
+    G-->>M: groups[]
+    M->>M: memberId 기준으로 그룹명·권한 결합 (미소속 → null)
+    M-->>C: 200 { members, page }
+```
+
+멤버 상세:
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant M as member-api
+    participant MDB as member-db
+    participant G as group-api
+    C->>M: GET /api/member/{memberId}
+    M->>MDB: 멤버 조회
+    alt 멤버 없음
+        M-->>C: 404 MEMBER_NOT_FOUND
+    else 멤버 있음
+        M->>G: GET /api/group?memberId=...
+        alt 200
+            M-->>C: 200 (group 포함)
+        else 404 MEMBER_GROUP_NOT_FOUND
+            M-->>C: 200 (group: null)
+        else 연결 실패·타임아웃·5xx (재시도 1회 후)
+            M-->>C: 503 GROUP_SERVICE_UNAVAILABLE
+        end
+    end
+```
+
+### group-api 호출 정책
+
+- 연결 타임아웃 1초, 읽기 타임아웃 2초
+- 재시도: 연결 실패·타임아웃·5xx일 때만 1회 (GET은 멱등). 4xx는 재시도하지 않는다.
+
+## 7. 데이터 모델과 더미 데이터
+
+### member-db
+
+`members`
+
+| 컬럼 | 타입 | 비고 |
+|---|---|---|
+| `id` | `varchar(10)` PK | `^[a-z0-9]{10}$` |
+| `name` | `varchar(100)` not null | |
+| `email` | `varchar(255)` not null, unique | |
+| `address` | `varchar(255)` | |
+| `registered_at` | `timestamptz` not null | 가입 시각 (UTC) |
+
+- 인덱스 `(name, id)`: 이름 정렬 페이징용
+
+### group-db
+
+`groups`
+
+| 컬럼 | 타입 | 비고 |
+|---|---|---|
+| `id` | `varchar(10)` PK | |
+| `name` | `varchar(100)` not null, unique | |
+| `pricing` | `varchar(20)` not null | `FREE` / `ADVANCED` / `PREMIUM` (check 제약) |
+| `created_at` | `timestamptz` not null | 내부 관리용, API로 노출하지 않음 |
+
+`group_members`
+
+| 컬럼 | 타입 | 비고 |
+|---|---|---|
+| `member_id` | `varchar(10)` PK | 멤버 ID 논리 키. PK라서 멤버당 그룹은 최대 1개 |
+| `group_id` | `varchar(10)` not null, FK → `groups.id` | |
+| `permission` | `varchar(20)` not null | `VIEWER` / `EDITOR` / `ADMIN` (check 제약) |
+| `registered_at` | `timestamptz` not null | 그룹에 추가된 시각 (UTC) |
+
+- 인덱스 `group_id`: 그룹별 인원 집계용
+- member-db와는 DB가 다르므로 `member_id`에 FK를 걸 수 없다. 정합성은 더미 데이터에서 맞춘다.
+
+### 더미 데이터
+
+- **멤버 100명** (member-db)
+  - 고정 ID를 쓰므로 실행할 때마다 같다.
+  - 이름은 다양하게 짓고, 2차 정렬을 확인할 수 있게 동명이인을 일부 넣는다.
+- **그룹 10개** (group-db): 요금제를 섞어서 배정한다.
+- **소속** (group-db `group_members`)
+  - 멤버 대부분을 그룹에 고르지 않게 나눠 배정하고, **일부(예: 5명)는 미소속**으로 둔다.
+  - 그룹마다 `Admin`을 1명 이상 둔다.
+- 두 DB의 seed는 같은 멤버 ID 목록을 쓴다. 이는 데이터 값을 맞춘 것이고 코드 참조가 아니다.
+- seed는 로컬 실행과 테스트 DB에 똑같이 적용한다 (결정 10).
+
+## 8. 로깅
+
+- Spring Boot structured logging(ECS 형식)으로 **JSON 파일**을 기록한다: `{service}/logs/{service}.json`
+- 컨테이너의 `/app/logs`를 호스트 `{service}/logs/`에 마운트한다. `logs/`는 `.gitignore`로 제외한다.
+- 콘솔에는 사람이 읽기 쉬운 형식으로 출력한다.
+- 파일은 크기와 날짜 기준으로 순환한다 (Boot 기본 정책).
+
+## 9. 테스트 전략
+
+| 종류 | 위치 | 대상 | 외부 의존 |
+|---|---|---|---|
+| unit | `src/test` | QueryHandler(포트를 가짜 객체로 대체), 값 객체 검증, Controller(`@WebMvcTest`), 계층 의존 규칙 | 없음 |
+| e2e | `src/e2eTest` | 앱을 실제로 기동해 HTTP로 호출 (성공·실패 케이스) | 테스트 DB(더미 데이터). member-api는 group-api를 WireMock으로 대체 |
+| 풀스택 e2e | member-api `src/systemTest` | 실제 member-api → group-api → DB 2개 연동 | 4개 컨테이너 모두 |
+
+**실패 케이스 예시**
+- 형식 오류(400)
+- 없는 멤버(404)
+- 미소속 멤버(`group: null`)
+- group-api 5xx·타임아웃(503)
+- 페이징 범위 밖(빈 목록)
+
+**실행 흐름**
+- `{service}/infra/test.sh`
+  1. 테스트 전용 네트워크와 Postgres 컨테이너를 띄운다.
+  2. Gradle 컨테이너에서 `test`와 `e2eTest`를 실행한다. 앱이 기동하면서 Flyway가 스키마와 더미 데이터를 넣는다.
+  3. 성공·실패와 관계없이(`trap`) 컨테이너와 네트워크를 제거한다.
+- `scripts/test-all.sh` (전체 회귀)
+  1. group-api `test.sh`를 실행한다.
+  2. member-api `test.sh`를 실행한다.
+  3. 전체 스택을 별도 이름과 네트워크로 띄워 풀스택 e2e를 실행한다.
+  4. 정리한다.
+- Gradle 의존성 캐시는 Docker 볼륨으로 재사용해 반복 실행 속도를 높인다.
+- 개발용으로 띄운 스택과 테스트 컨테이너는 이름·네트워크를 달리해 충돌하지 않게 한다.
+
+## 10. 확장 지점
+
+- **Command 측 추가**
+  1. `application/command/`(Command + CommandHandler)를 만든다.
+  2. `domain`에 애그리거트를 둔다.
+  3. 쓰기용 포트(`MemberWritePort`)와 `infrastructure/persistence` 구현을 만든다.
+  - Query 측 코드는 바꿀 필요가 없다.
+- **저장소 교체**: 포트 구현(`infrastructure/persistence`)만 바꾼다. 읽기 전용 복제본이나 별도 조회 DB로 분리할 수도 있다.
+- **group-api 연동 방식 변경**: `GroupQueryPort` 구현만 바꾼다. 캐시 추가, 다른 프로토콜로 전환 등이 해당한다.
+
+## 11. 기술 스택
+
+| 영역 | 선택 |
+|---|---|
+| 언어/런타임 | Kotlin 2.3+, JDK 25 (Gradle toolchain) |
+| 프레임워크 | Spring Boot 4.1+ (Web MVC, 가상 스레드) |
+| DB 접근 | Spring `JdbcClient` (조회 전용 SQL 프로젝션), Flyway |
+| DB | PostgreSQL 18 |
+| 서비스 간 호출 | HTTP Interface(`@HttpExchange`) + `RestClient`, Spring Framework 7 내장 `@Retryable` |
+| API 문서 | springdoc-openapi (Swagger UI) |
+| 로깅 | Spring Boot structured logging (ECS JSON) |
+| 테스트 | JUnit 5, MockK, WireMock, ArchUnit (JDK 25 호환 확인 후) |
+| 빌드 | Gradle 9+ (Kotlin DSL, 버전 카탈로그), 서비스별 독립 빌드 |
+| 컨테이너 | `gradle` (JDK 25) 빌드 이미지, `eclipse-temurin:25-jre` 실행 이미지, `postgres:18` |
+
+정확한 버전은 구현할 때 최신 릴리스를 확인해 버전 카탈로그에 고정한다.
+
+## 12. 구현 순서
+
+1. **group-api**: Gradle 설정 → 스키마·더미 데이터 → Query 측(포트·핸들러·어댑터) → API·오류 처리 → Swagger·로깅 → unit·e2e → `infra` 스크립트
+2. **member-api**: 같은 순서로 진행하고, group-api 클라이언트(자체 DTO·타임아웃·재시도)를 추가한다
+3. **scripts/**: `up.sh`, `down.sh`, `test-all.sh`와 풀스택 e2e
+4. **README**: 실행 방법을 자세히 적는다 (사전 준비, 구동, Swagger 확인, 테스트, 로그 위치, 정리)
+5. 전체 회귀 테스트를 실행한다

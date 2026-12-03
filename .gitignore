@@ -1,0 +1,14 @@
+# Build
+**/build/
+**/.gradle/
+**/.kotlin/
+
+# Logs (JSON 로그 파일)
+**/logs/
+*.log
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
